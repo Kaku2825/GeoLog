@@ -22,7 +22,6 @@ import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -419,7 +418,7 @@ fun CaptureScreen(
 
                 // Non-blocking Record Drawer (Portrait pulls down from Top; Landscape pulls right from Left)
                 if (!isLandscapeCW) {
-                    AnimatedVisibility(
+                    androidx.compose.animation.AnimatedVisibility(
                         visible = drawerOpen,
                         enter = slideInVertically(tween(220)) { -it } + fadeIn(tween(180)),
                         exit = slideOutVertically(tween(200)) { -it } + fadeOut(tween(150)),
@@ -461,7 +460,7 @@ fun CaptureScreen(
                         }
                     }
                 } else {
-                    AnimatedVisibility(
+                    androidx.compose.animation.AnimatedVisibility(
                         visible = drawerOpen,
                         enter = slideInVertically(tween(220)) { it } + fadeIn(tween(180)),
                         exit = slideOutVertically(tween(200)) { it } + fadeOut(tween(150)),
@@ -500,7 +499,7 @@ fun CaptureScreen(
                         .padding(end = 14.dp, bottom = 128.dp)
                 }
 
-                AnimatedVisibility(
+                androidx.compose.animation.AnimatedVisibility(
                     visible = hudVisible,
                     enter = fadeIn(tween(200)),
                     exit = fadeOut(tween(150)),
@@ -518,7 +517,7 @@ fun CaptureScreen(
                 }
 
                 // Camera Other Tools Drawer (Grid, Flash, Gallery Import, GPS Calibration, Photo Quality)
-                AnimatedVisibility(
+                androidx.compose.animation.AnimatedVisibility(
                     visible = showCameraToolsDrawer,
                     enter = slideInVertically(tween(180)) { it / 2 } + fadeIn(tween(160)),
                     exit = slideOutVertically(tween(160)) { it / 2 } + fadeOut(tween(140)),

@@ -100,7 +100,7 @@ enum class AppTab { CAPTURE, RECORDS, EXPORT, CONFIG }
 enum class PhotoQuality(val label: String, val maxEdgePx: Int, val jpegQuality: Int) {
     ECONOMY("经济 1200px", 1200, 75),
     STANDARD("标准 1600px", 1600, 84),
-    HIGH("高清 2400px", 2400, 92),
+    HIGH("高清 3200px", 3200, 94),
     ORIGINAL("原画", 0, 100)
 }
 

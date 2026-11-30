@@ -84,7 +84,9 @@ class GeoLogViewModel(application: Application) : AndroidViewModel(application) 
     val toastMessage: StateFlow<String?> = _toastMessage.asStateFlow()
 
     private val _photoQuality = MutableStateFlow(
-        PhotoQuality.entries.getOrElse(prefs.getInt("photo_quality", 1)) { PhotoQuality.STANDARD }
+        PhotoQuality.entries.getOrElse(
+            prefs.getInt("photo_quality", PhotoQuality.ORIGINAL.ordinal)
+        ) { PhotoQuality.ORIGINAL }
     )
     val photoQuality: StateFlow<PhotoQuality> = _photoQuality.asStateFlow()
 

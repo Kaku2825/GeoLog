@@ -14,8 +14,8 @@ android {
         applicationId = "com.geolog.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = 4
-        versionName = "1.7.0"
+        versionCode = 5
+        versionName = "1.8.0"
 
         vectorDrawables {
             useSupportLibrary = true
@@ -24,7 +24,8 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
             signingConfig = signingConfigs.getByName("debug")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),

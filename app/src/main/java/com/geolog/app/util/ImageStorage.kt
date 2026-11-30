@@ -25,6 +25,9 @@ object ImageStorage {
         recordCode: String,
         quality: PhotoQuality
     ): Pair<String, String> {
+        if (quality == PhotoQuality.ORIGINAL) {
+            return saveOriginalAndThumb(context, sourceFile, recordCode)
+        }
         val bitmap = decodeOrientedBitmap(sourceFile.absolutePath, quality.maxEdgePx)
             ?: throw IllegalStateException("无法解码照片")
         return saveBitmapAndThumb(context, bitmap, recordCode, quality.jpegQuality)
@@ -45,6 +48,30 @@ object ImageStorage {
         } finally {
             temp.delete()
         }
+    }
+
+    // Zero-recompression save: preserves 100% original resolution & EXIF with minimal CPU/thermal cost
+    private fun saveOriginalAndThumb(
+        context: Context,
+        sourceFile: File,
+        recordCode: String
+    ): Pair<String, String> {
+        val dir = photosDir(context)
+        val ts = System.currentTimeMillis()
+        val fullFile = File(dir, "${recordCode}_${ts}.jpg")
+        val thumbFile = File(dir, "${recordCode}_${ts}_thumb.jpg")
+
+        sourceFile.copyTo(fullFile, overwrite = true)
+
+        val thumb = decodeOrientedBitmap(fullFile.absolutePath, 280)
+        if (thumb != null) {
+            FileOutputStream(thumbFile).use { out ->
+                thumb.compress(Bitmap.CompressFormat.JPEG, 76, out)
+            }
+            thumb.recycle()
+            return fullFile.absolutePath to thumbFile.absolutePath
+        }
+        return fullFile.absolutePath to fullFile.absolutePath
     }
 
     private fun saveBitmapAndThumb(
@@ -112,6 +139,8 @@ object ImageStorage {
 
     fun deletePhotoFiles(photoPath: String?, thumbPath: String?) {
         photoPath?.let { File(it).delete() }
-        thumbPath?.let { File(it).delete() }
+        if (thumbPath != null && thumbPath != photoPath) {
+            File(thumbPath).delete()
+        }
     }
 }

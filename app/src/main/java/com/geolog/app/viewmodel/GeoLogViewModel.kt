@@ -66,6 +66,9 @@ class GeoLogViewModel(application: Application) : AndroidViewModel(application) 
     private val _showStatusHud = MutableStateFlow(prefs.getBoolean("show_status_hud", true))
     val showStatusHud: StateFlow<Boolean> = _showStatusHud.asStateFlow()
 
+    private val _cameraAwake = MutableStateFlow(true)
+    val cameraAwake: StateFlow<Boolean> = _cameraAwake.asStateFlow()
+
     private val _flashMode = MutableStateFlow(ImageCapture.FLASH_MODE_OFF)
     val flashMode: StateFlow<Int> = _flashMode.asStateFlow()
 
@@ -157,6 +160,10 @@ class GeoLogViewModel(application: Application) : AndroidViewModel(application) 
 
     fun setDrawerOpen(open: Boolean) {
         _drawerOpen.value = open
+    }
+
+    fun setCameraAwake(awake: Boolean) {
+        _cameraAwake.value = awake
     }
 
     fun toggleGrid() {

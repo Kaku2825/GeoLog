@@ -84,7 +84,7 @@ private val workflowSteps = listOf(
     WorkflowStep(
         indexLabel = "03 / 04 · 创建记录",
         title = "拍照即建档，抽屉随时补录",
-        body = "支持双指捏合与极简数轴滑杆变焦拍摄；点右上角（横屏左上角）拉出无遮挡记录抽屉边拍边录，点左下计数可快速切项目。",
+        body = "支持双指无级变焦与分级图形滑杆（含广角缩小，点倍率还原 1×）；点右上角（横屏左上角）拉出无遮挡记录抽屉边拍边录，点左下计数可快速切项目。",
         icon = Icons.Default.CameraAlt,
         tab = AppTab.CAPTURE,
         anchor = GuideAnchor.BOTTOM_SHUTTER_AND_ARROW

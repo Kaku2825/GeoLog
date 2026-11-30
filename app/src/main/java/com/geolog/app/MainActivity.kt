@@ -3,6 +3,7 @@ package com.geolog.app
 import android.Manifest
 import android.content.pm.PackageManager
 import android.graphics.Color as AndroidColor
+import android.os.Build
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -35,6 +36,7 @@ import com.geolog.app.ui.screens.ExportScreen
 import com.geolog.app.ui.screens.RecordsScreen
 import com.geolog.app.ui.theme.GeoLogTheme
 import com.geolog.app.viewmodel.GeoLogViewModel
+import kotlin.math.abs
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -44,11 +46,15 @@ class MainActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT)
         )
 
+        // Cap display refresh rate to 60Hz on 120Hz/144Hz phones to cut display & GPU heat
+        window.decorView.post { preferSixtyHzDisplayMode() }
+
         setContent {
             GeoLogTheme {
                 val vm: GeoLogViewModel = viewModel()
                 val activeTab by vm.activeTab.collectAsState()
                 val drawerOpen by vm.drawerOpen.collectAsState()
+                val cameraAwake by vm.cameraAwake.collectAsState()
                 val toastMessage by vm.toastMessage.collectAsState()
                 val showOnboarding by vm.showOnboarding.collectAsState()
                 val onboardingSession by vm.onboardingSession.collectAsState()
@@ -85,7 +91,7 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                // Track foreground lifecycle to immediately stop GPS & sensors on background
+                // Immediately halt GPS & sensors when leaving foreground
                 DisposableEffect(this) {
                     val observer = LifecycleEventObserver { _, event ->
                         when (event) {
@@ -104,16 +110,15 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                // Only run GPS radio when actively on Capture tab in foreground (stops heat on Records/Config)
-                LaunchedEffect(isForeground, hasLocation, activeTab, showOnboarding) {
-                    if (isForeground && hasLocation && activeTab == AppTab.CAPTURE && !showOnboarding) {
+                // Duty-cycled GPS runs ONLY when actively viewing awake Capture tab in foreground
+                LaunchedEffect(isForeground, hasLocation, activeTab, showOnboarding, cameraAwake) {
+                    if (isForeground && hasLocation && activeTab == AppTab.CAPTURE && !showOnboarding && cameraAwake) {
                         vm.telemetryManager.startLocation(true)
                     } else {
                         vm.telemetryManager.stopLocation()
                     }
                 }
 
-                // Match status bar and navigation bar icon contrast with active screen & full-bleed drawer
                 LaunchedEffect(activeTab, showOnboarding, drawerOpen) {
                     runCatching {
                         val controller = WindowCompat.getInsetsController(window, window.decorView)
@@ -162,6 +167,31 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
+        }
+    }
+
+    private fun preferSixtyHzDisplayMode() {
+        try {
+            val currentDisplay = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                display
+            } else {
+                @Suppress("DEPRECATION")
+                windowManager.defaultDisplay
+            } ?: return
+            val currentMode = currentDisplay.mode ?: return
+            val sixtyMode = currentDisplay.supportedModes
+                .filter {
+                    it.physicalWidth == currentMode.physicalWidth &&
+                        it.physicalHeight == currentMode.physicalHeight &&
+                        it.refreshRate in 55f..65f
+                }
+                .minByOrNull { abs(it.refreshRate - 60f) }
+            if (sixtyMode != null && sixtyMode.modeId != currentMode.modeId) {
+                val lp = window.attributes
+                lp.preferredDisplayModeId = sixtyMode.modeId
+                window.attributes = lp
+            }
+        } catch (_: Exception) {
         }
     }
 }

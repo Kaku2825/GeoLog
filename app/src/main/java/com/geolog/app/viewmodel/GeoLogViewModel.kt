@@ -6,9 +6,10 @@ import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.geolog.app.data.AppTab
+import com.geolog.app.data.DefaultMode
 import com.geolog.app.data.FieldDefinition
-import com.geolog.app.data.GeoLogDatabase
 import com.geolog.app.data.FieldType
+import com.geolog.app.data.GeoLogDatabase
 import com.geolog.app.data.LiveTelemetry
 import com.geolog.app.data.PhotoQuality
 import com.geolog.app.data.ProjectEntity
@@ -40,7 +41,7 @@ class GeoLogViewModel(application: Application) : AndroidViewModel(application) 
     private val projectDao = db.projectDao()
     private val recordDao = db.recordDao()
     private val prefs = application.getSharedPreferences("geolog_prefs", Context.MODE_PRIVATE)
-    private val json = Json { ignoreUnknownKeys = true }
+    private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
     val telemetryManager = TelemetryManager(application)
     val telemetry: StateFlow<LiveTelemetry> = telemetryManager.telemetry
@@ -62,6 +63,9 @@ class GeoLogViewModel(application: Application) : AndroidViewModel(application) 
 
     private val _showGrid = MutableStateFlow(true)
     val showGrid: StateFlow<Boolean> = _showGrid.asStateFlow()
+
+    private val _showOnboarding = MutableStateFlow(!prefs.getBoolean("onboarding_v5_done", false))
+    val showOnboarding: StateFlow<Boolean> = _showOnboarding.asStateFlow()
 
     private val _toastMessage = MutableStateFlow<String?>(null)
     val toastMessage: StateFlow<String?> = _toastMessage.asStateFlow()
@@ -139,6 +143,17 @@ class GeoLogViewModel(application: Application) : AndroidViewModel(application) 
         _showGrid.value = !_showGrid.value
     }
 
+    fun finishOnboarding() {
+        _showOnboarding.value = false
+        _activeTab.value = AppTab.CAPTURE
+        prefs.edit().putBoolean("onboarding_v5_done", true).apply()
+    }
+
+    fun openOnboarding() {
+        _drawerOpen.value = false
+        _showOnboarding.value = true
+    }
+
     fun selectRecord(recordId: String?) {
         _activeRecordId.value = recordId
     }
@@ -195,26 +210,38 @@ class GeoLogViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    private suspend fun buildInitialValues(
+    private fun buildInitialValues(
         project: ProjectEntity,
         nextIndex: Int,
         t: LiveTelemetry
     ): Map<String, String> {
         val fields = decodeFields(project)
-        val nowStr = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date())
+        val now = Date()
         val map = mutableMapOf<String, String>()
         for (f in fields) {
+            val mode = f.resolvedDefaultMode()
             map[f.id] = when {
                 f.type == FieldType.AUTO_NUMBER -> String.format(Locale.US, "%03d", nextIndex)
-                f.type == FieldType.DATETIME && f.liveDefault -> nowStr
-                f.type == FieldType.LOCATION && f.liveDefault -> {
-                    if (t.latitude != null && t.longitude != null)
-                        String.format(Locale.US, "%.6f, %.6f", t.latitude, t.longitude)
-                    else ""
+                mode == DefaultMode.LIVE -> when (f.type) {
+                    FieldType.DATETIME -> {
+                        val pattern = f.dateFormat.ifBlank { "yyyy-MM-dd HH:mm" }
+                        try {
+                            SimpleDateFormat(pattern, Locale.US).format(now)
+                        } catch (_: Exception) {
+                            SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(now)
+                        }
+                    }
+                    FieldType.LOCATION -> {
+                        if (t.latitude != null && t.longitude != null)
+                            String.format(Locale.US, "%.6f, %.6f", t.latitude, t.longitude)
+                        else ""
+                    }
+                    FieldType.PERSON -> _activeStaff.value
+                    FieldType.AZIMUTH -> t.azimuth?.let { "${it}°" } ?: ""
+                    else -> ""
                 }
-                f.type == FieldType.PERSON && f.liveDefault -> _activeStaff.value
-                f.type == FieldType.AZIMUTH && f.liveDefault -> t.azimuth?.let { "${it}°" } ?: ""
-                else -> f.defaultValue
+                mode == DefaultMode.CUSTOM -> f.defaultValue
+                else -> ""
             }
         }
         return map
@@ -243,7 +270,6 @@ class GeoLogViewModel(application: Application) : AndroidViewModel(application) 
             )
             recordDao.upsert(rec)
             _activeRecordId.value = rec.id
-            notify("已创建记录 $code")
         }
     }
 
@@ -277,7 +303,6 @@ class GeoLogViewModel(application: Application) : AndroidViewModel(application) 
                 )
                 recordDao.upsert(rec)
                 _activeRecordId.value = rec.id
-                notify("已拍摄并记录 $code")
             } catch (e: Exception) {
                 notify("保存照片失败: ${e.message}")
             }
@@ -310,7 +335,6 @@ class GeoLogViewModel(application: Application) : AndroidViewModel(application) 
                 )
                 recordDao.upsert(rec)
                 _activeRecordId.value = rec.id
-                notify("已导入并创建 $code")
             } catch (e: Exception) {
                 notify("导入图片失败: ${e.message}")
             }
@@ -325,7 +349,6 @@ class GeoLogViewModel(application: Application) : AndroidViewModel(application) 
                     ImageStorage.compressUriAndSave(getApplication(), uri, record.code, _photoQuality.value)
                 }
                 recordDao.update(record.copy(photoPath = fullPath, thumbPath = thumbPath))
-                notify("已为 ${record.code} 关联照片")
             } catch (e: Exception) {
                 notify("关联照片失败: ${e.message}")
             }
@@ -352,13 +375,12 @@ class GeoLogViewModel(application: Application) : AndroidViewModel(application) 
         val prevVals = decodeValues(prev)
         val currVals = decodeValues(target).toMutableMap()
         fields.forEach { f ->
-            if (!f.liveDefault && f.type != FieldType.AUTO_NUMBER) {
+            if (!f.isLiveEnabled() && f.type != FieldType.AUTO_NUMBER) {
                 prevVals[f.id]?.let { currVals[f.id] = it }
             }
         }
         viewModelScope.launch {
             recordDao.update(target.copy(valuesJson = json.encodeToString(currVals)))
-            notify("已复用 ${prev.code} 属性")
         }
     }
 
@@ -371,7 +393,6 @@ class GeoLogViewModel(application: Application) : AndroidViewModel(application) 
             if (_activeRecordId.value == record.id) {
                 _activeRecordId.value = null
             }
-            notify("已删除 ${record.code}")
         }
     }
 
@@ -393,7 +414,6 @@ class GeoLogViewModel(application: Application) : AndroidViewModel(application) 
             )
             projectDao.upsert(proj)
             selectProject(proj.id)
-            notify("已创建项目「$clean」")
         }
     }
 
@@ -417,7 +437,6 @@ class GeoLogViewModel(application: Application) : AndroidViewModel(application) 
             projectDao.deleteById(project.id)
             val remaining = projects.value.firstOrNull { it.id != project.id }
             remaining?.let { selectProject(it.id) }
-            notify("已删除项目「${project.name}」")
         }
     }
 
@@ -425,7 +444,7 @@ class GeoLogViewModel(application: Application) : AndroidViewModel(application) 
         recordDao.getByProjectAsc(projectId)
 
     override fun onCleared() {
-        telemetryManager.stop()
+        telemetryManager.stopAll()
         super.onCleared()
     }
 }

@@ -11,10 +11,10 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -37,6 +37,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -59,7 +60,7 @@ fun DynamicFieldInput(
     Column(modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
             modifier = Modifier.padding(bottom = 4.dp)
         ) {
             Text(
@@ -68,13 +69,11 @@ fun DynamicFieldInput(
                 fontWeight = FontWeight.SemiBold,
                 color = GeoColors.Ink
             )
-            if (field.liveDefault) {
-                Text(
-                    text = "● 实况",
-                    fontSize = 10.sp,
-                    color = GeoColors.Accent,
-                    fontWeight = FontWeight.Medium
-                )
+            if (field.required) {
+                Text("*", fontSize = 12.sp, color = GeoColors.Accent, fontWeight = FontWeight.Bold)
+            }
+            if (field.isLiveEnabled()) {
+                Text("●", fontSize = 8.sp, color = GeoColors.Accent)
             }
             if (field.unit.isNotBlank()) {
                 Text(
@@ -114,6 +113,7 @@ fun DynamicFieldInput(
 
             FieldType.NUMBER -> {
                 val num = value.toDoubleOrNull() ?: 0.0
+                val prec = field.precision.coerceIn(0, 4)
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -125,7 +125,7 @@ fun DynamicFieldInput(
                         color = GeoColors.Canvas
                     ) {
                         IconButton(
-                            onClick = { onValueChange(formatNumber(num - field.step)) },
+                            onClick = { onValueChange(formatNumber(num - field.step, prec)) },
                             modifier = Modifier.size(40.dp)
                         ) {
                             Icon(Icons.Default.Remove, contentDescription = "减", tint = GeoColors.Ink)
@@ -147,7 +147,7 @@ fun DynamicFieldInput(
                         color = GeoColors.Canvas
                     ) {
                         IconButton(
-                            onClick = { onValueChange(formatNumber(num + field.step)) },
+                            onClick = { onValueChange(formatNumber(num + field.step, prec)) },
                             modifier = Modifier.size(40.dp)
                         ) {
                             Icon(Icons.Default.Add, contentDescription = "加", tint = GeoColors.Ink)
@@ -163,12 +163,23 @@ fun DynamicFieldInput(
                 ) {
                     field.options.forEach { opt ->
                         val selected = value == opt
+                        val pillColor = GeoColors.parseHexColor(field.optionColors[opt], GeoColors.Ink)
                         FilterChip(
                             selected = selected,
                             onClick = { onValueChange(if (selected) "" else opt) },
+                            leadingIcon = if (!selected) {
+                                {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(8.dp)
+                                            .clip(CircleShape)
+                                            .background(pillColor)
+                                    )
+                                }
+                            } else null,
                             label = { Text(opt, fontSize = 12.sp) },
                             colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = GeoColors.Ink,
+                                selectedContainerColor = pillColor,
                                 selectedLabelColor = Color.White
                             )
                         )
@@ -184,15 +195,26 @@ fun DynamicFieldInput(
                 ) {
                     field.options.forEach { opt ->
                         val selected = chosen.contains(opt)
+                        val pillColor = GeoColors.parseHexColor(field.optionColors[opt], GeoColors.Accent)
                         FilterChip(
                             selected = selected,
                             onClick = {
                                 val next = if (selected) chosen - opt else chosen + opt
                                 onValueChange(next.joinToString(", "))
                             },
+                            leadingIcon = if (!selected) {
+                                {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(8.dp)
+                                            .clip(CircleShape)
+                                            .background(pillColor)
+                                    )
+                                }
+                            } else null,
                             label = { Text(opt, fontSize = 12.sp) },
                             colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = GeoColors.Accent,
+                                selectedContainerColor = pillColor,
                                 selectedLabelColor = Color.White
                             )
                         )
@@ -240,21 +262,34 @@ fun DynamicFieldInput(
             }
 
             FieldType.RATING -> {
+                val maxStars = field.maxRating.coerceIn(3, 10)
                 val score = value.toIntOrNull() ?: 0
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    (1..5).forEach { idx ->
-                        Icon(
-                            imageVector = if (idx <= score) Icons.Filled.Star else Icons.Outlined.StarBorder,
-                            contentDescription = "$idx 星",
-                            tint = if (idx <= score) GeoColors.Accent else GeoColors.InkMuted,
-                            modifier = Modifier
-                                .size(32.dp)
-                                .clickable { onValueChange(idx.toString()) }
-                                .padding(2.dp)
-                        )
+                val starSize = if (maxStars > 5) 24.dp else 30.dp
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        (1..maxStars).forEach { idx ->
+                            Icon(
+                                imageVector = if (idx <= score) Icons.Filled.Star else Icons.Outlined.StarBorder,
+                                contentDescription = "$idx",
+                                tint = if (idx <= score) GeoColors.Accent else GeoColors.InkMuted,
+                                modifier = Modifier
+                                    .size(starSize)
+                                    .clickable { onValueChange(idx.toString()) }
+                                    .padding(2.dp)
+                            )
+                        }
                     }
-                    Spacer(Modifier.width(8.dp))
-                    Text("$score / 5", style = MonoStyle.copy(fontSize = 12.sp, color = GeoColors.InkMuted), modifier = Modifier.align(Alignment.CenterVertically))
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        "$score / $maxStars",
+                        style = MonoStyle.copy(fontSize = 12.sp, color = GeoColors.InkMuted)
+                    )
                 }
             }
 
@@ -290,6 +325,10 @@ private fun fieldTextColors() = OutlinedTextFieldDefaults.colors(
     unfocusedContainerColor = Color.White
 )
 
-private fun formatNumber(v: Double): String {
-    return if (v % 1.0 == 0.0) v.toLong().toString() else String.format(Locale.US, "%.2f", v)
+private fun formatNumber(v: Double, precision: Int): String {
+    return if (precision <= 0 && v % 1.0 == 0.0) {
+        v.toLong().toString()
+    } else {
+        String.format(Locale.US, "%.${precision.coerceAtLeast(0)}f", v)
+    }
 }

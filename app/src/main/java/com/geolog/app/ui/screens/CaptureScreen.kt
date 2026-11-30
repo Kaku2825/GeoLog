@@ -1,6 +1,9 @@
 package com.geolog.app.ui.screens
 
 import android.net.Uri
+import android.util.Size
+import android.view.OrientationEventListener
+import android.view.Surface as AndroidSurface
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -8,24 +11,33 @@ import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.Preview
+import androidx.camera.core.resolutionselector.ResolutionSelector
+import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -57,7 +69,9 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -66,6 +80,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
@@ -74,6 +89,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.zIndex
 import androidx.core.content.ContextCompat
 import coil.compose.AsyncImage
 import com.geolog.app.data.AppTab
@@ -81,6 +97,7 @@ import com.geolog.app.ui.components.DynamicFieldInput
 import com.geolog.app.ui.theme.GeoColors
 import com.geolog.app.ui.theme.MonoStyle
 import com.geolog.app.viewmodel.GeoLogViewModel
+import kotlinx.coroutines.delay
 import java.io.File
 import java.util.Locale
 
@@ -88,10 +105,10 @@ import java.util.Locale
 fun CaptureScreen(
     vm: GeoLogViewModel,
     hasCameraPermission: Boolean,
+    isOnboarding: Boolean,
     onRequestPermissions: () -> Unit
 ) {
     val context = LocalContext.current
-    val lifecycleOwner = LocalLifecycleOwner.current
 
     val projects by vm.projects.collectAsState()
     val activeProjectId by vm.activeProjectId.collectAsState()
@@ -112,71 +129,411 @@ fun CaptureScreen(
     var imageCapture by remember { mutableStateOf<ImageCapture?>(null) }
     var showManualGpsDialog by remember { mutableStateOf(false) }
 
+    // Thermal idle guard: sleep camera after 90s without capture/interaction
+    var lastActivityTick by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    var cameraSleeping by remember { mutableStateOf(false) }
+
+    // System-camera in-place 90° icon rotation via physical device orientation sensor
+    var uiRotationDeg by remember { mutableFloatStateOf(0f) }
+    var captureTargetRotation by remember { mutableIntStateOf(AndroidSurface.ROTATION_0) }
+    val animatedRot by animateFloatAsState(
+        targetValue = uiRotationDeg,
+        animationSpec = tween(durationMillis = 220),
+        label = "cameraIconRotation"
+    )
+
+    DisposableEffect(context) {
+        val listener = object : OrientationEventListener(context) {
+            override fun onOrientationChanged(orientation: Int) {
+                if (orientation == ORIENTATION_UNKNOWN) return
+                when {
+                    orientation >= 330 || orientation <= 30 -> {
+                        if (uiRotationDeg != 0f) uiRotationDeg = 0f
+                        captureTargetRotation = AndroidSurface.ROTATION_0
+                    }
+                    orientation in 60..120 -> {
+                        if (uiRotationDeg != -90f) uiRotationDeg = -90f
+                        captureTargetRotation = AndroidSurface.ROTATION_270
+                    }
+                    orientation in 240..300 -> {
+                        if (uiRotationDeg != 90f) uiRotationDeg = 90f
+                        captureTargetRotation = AndroidSurface.ROTATION_90
+                    }
+                }
+            }
+        }
+        if (listener.canDetectOrientation()) listener.enable()
+        onDispose { listener.disable() }
+    }
+
+    // Keep ImageCapture EXIF rotation synced with physical hold angle without rebinding
+    LaunchedEffect(captureTargetRotation, imageCapture) {
+        imageCapture?.targetRotation = captureTargetRotation
+    }
+
+    // Auto-sleep camera after 90s idle to prevent overheating in field use
+    LaunchedEffect(lastActivityTick, drawerOpen, isOnboarding) {
+        cameraSleeping = false
+        if (!drawerOpen && !isOnboarding) {
+            delay(90_000L)
+            cameraSleeping = true
+        }
+    }
+
+    // Unbind camera when unpinned drawer covers screen or while sleeping to save battery & heat
+    val shouldRunCamera = hasCameraPermission && !cameraSleeping && !(drawerOpen && !drawerPinned)
+
+    // Control compass sensor based on active preview state
+    LaunchedEffect(shouldRunCamera) {
+        if (shouldRunCamera) vm.telemetryManager.startCompass()
+        else vm.telemetryManager.stopCompass()
+    }
+    DisposableEffect(Unit) {
+        onDispose { vm.telemetryManager.stopCompass() }
+    }
+
     val galleryLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri: Uri? ->
+        lastActivityTick = System.currentTimeMillis()
         if (uri != null) vm.createRecordFromGalleryUri(uri)
     }
 
-    Row(modifier = Modifier.fillMaxSize().background(Color.Black)) {
-        // Pinned drawer docks on the left and pushes viewfinder
-        if (drawerOpen && drawerPinned) {
-            CaptureDrawerPanel(
-                vm = vm,
-                fields = fields,
-                records = records,
-                activeRecord = activeRecord,
-                activeValues = activeValues,
-                staffList = staffList,
-                isPinned = true
-            )
-        }
+    Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
+        // LAYER 0: Fixed System-Camera Portrait Layout (Viewfinder + Bottom Control Dock)
+        Column(modifier = Modifier.fillMaxSize()) {
+            // Viewfinder Region (Edge-to-Edge under status bar)
+            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                if (shouldRunCamera) {
+                    CameraPreviewSurface(
+                        lensFacing = lensFacing,
+                        targetRotation = captureTargetRotation,
+                        onImageCaptureReady = { imageCapture = it }
+                    )
+                } else if (!hasCameraPermission) {
+                    Box(
+                        modifier = Modifier.fillMaxSize().background(Color(0xFF14171D)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text("需要相机权限", color = Color.White, fontSize = 14.sp)
+                            Spacer(Modifier.height(10.dp))
+                            Surface(
+                                color = GeoColors.Accent,
+                                shape = RoundedCornerShape(6.dp),
+                                modifier = Modifier.clickable { onRequestPermissions() }
+                            ) {
+                                Text(
+                                    "授予权限",
+                                    color = Color.White,
+                                    fontSize = 13.sp,
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                                )
+                            }
+                        }
+                    }
+                } else if (cameraSleeping) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color(0xFF0E1015))
+                            .clickable {
+                                cameraSleeping = false
+                                lastActivityTick = System.currentTimeMillis()
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "省电休眠 · 轻触唤醒",
+                            color = Color(0xFF9AA1AE),
+                            fontSize = 13.sp,
+                            modifier = Modifier.graphicsLayer { rotationZ = animatedRot }
+                        )
+                    }
+                } else {
+                    Box(modifier = Modifier.fillMaxSize().background(Color(0xFF101319)))
+                }
 
-        // Center Viewfinder Area
-        Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
-            if (hasCameraPermission) {
-                CameraPreviewSurface(
-                    lensFacing = lensFacing,
-                    onImageCaptureReady = { imageCapture = it }
-                )
-            } else {
-                Box(
-                    modifier = Modifier.fillMaxSize().background(Color(0xFF14171D)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text("需要相机权限以开启实时取景", color = Color.White, fontSize = 14.sp)
-                        Spacer(Modifier.height(10.dp))
+                // 3x3 Composition Grid
+                if (showGrid && shouldRunCamera) {
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        val c = Color.White.copy(alpha = 0.24f)
+                        drawLine(c, Offset(size.width / 3f, 0f), Offset(size.width / 3f, size.height), 1f)
+                        drawLine(c, Offset(size.width * 2f / 3f, 0f), Offset(size.width * 2f / 3f, size.height), 1f)
+                        drawLine(c, Offset(0f, size.height / 3f), Offset(size.width, size.height / 3f), 1f)
+                        drawLine(c, Offset(0f, size.height * 2f / 3f), Offset(size.width, size.height * 2f / 3f), 1f)
+                    }
+                }
+
+                // Top Overlay Bar — COMPLETELY HIDDEN when drawer is open (Zero overlap!)
+                if (!drawerOpen) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .fillMaxWidth()
+                            .statusBarsPadding()
+                            .displayCutoutPadding()
+                            .padding(horizontal = 14.dp, vertical = 10.dp)
+                    ) {
+                        // Top-Left Minimal Arrow Trigger ONLY
                         Surface(
-                            color = GeoColors.Accent,
+                            shape = RoundedCornerShape(8.dp),
+                            color = Color(0xB3111318),
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clickable {
+                                    lastActivityTick = System.currentTimeMillis()
+                                    vm.setDrawerOpen(true)
+                                }
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                    contentDescription = "展开表单",
+                                    tint = Color.White,
+                                    modifier = Modifier.graphicsLayer { rotationZ = animatedRot }
+                                )
+                            }
+                        }
+
+                        // Project & Count pill
+                        Surface(
+                            color = Color(0xB3111318),
                             shape = RoundedCornerShape(6.dp),
-                            modifier = Modifier.clickable { onRequestPermissions() }
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
+                            modifier = Modifier.weight(1f, fill = false)
                         ) {
                             Text(
-                                "授予权限",
+                                text = "${activeProject?.name ?: "默认"} · ${records.size}",
                                 color = Color.White,
-                                fontSize = 13.sp,
-                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
+                            )
+                        }
+
+                        // Live GPS + Compass pill (tap to manually set/override GPS)
+                        Surface(
+                            color = Color(0xB3111318),
+                            shape = RoundedCornerShape(6.dp),
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
+                            modifier = Modifier.clickable {
+                                lastActivityTick = System.currentTimeMillis()
+                                showManualGpsDialog = true
+                            }
+                        ) {
+                            val az = telemetry.azimuth?.let { " ${it}°" } ?: ""
+                            val coordText = if (telemetry.latitude != null && telemetry.longitude != null) {
+                                String.format(Locale.US, "%.4f,%.4f%s", telemetry.latitude, telemetry.longitude, az)
+                            } else {
+                                if (az.isNotEmpty()) "--$az" else "--"
+                            }
+                            Text(
+                                text = coordText,
+                                style = MonoStyle.copy(fontSize = 11.sp, color = Color.White),
+                                maxLines = 1,
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 7.dp)
                             )
                         }
                     }
                 }
-            }
 
-            // 3x3 Composition Grid
-            if (showGrid) {
-                Canvas(modifier = Modifier.fillMaxSize()) {
-                    val c = Color.White.copy(alpha = 0.25f)
-                    drawLine(c, Offset(size.width / 3f, 0f), Offset(size.width / 3f, size.height), 1f)
-                    drawLine(c, Offset(size.width * 2f / 3f, 0f), Offset(size.width * 2f / 3f, size.height), 1f)
-                    drawLine(c, Offset(0f, size.height / 3f), Offset(size.width, size.height / 3f), 1f)
-                    drawLine(c, Offset(0f, size.height * 2f / 3f), Offset(size.width, size.height * 2f / 3f), 1f)
+                // PINNED DRAWER: Docks inside viewfinder on the left so bottom shutter dock remains 100% clickable!
+                if (drawerOpen && drawerPinned) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.CenterStart)
+                            .fillMaxHeight()
+                            .zIndex(10f)
+                            .statusBarsPadding()
+                            .displayCutoutPadding()
+                    ) {
+                        CaptureDrawerPanel(
+                            vm = vm,
+                            fields = fields,
+                            records = records,
+                            activeRecord = activeRecord,
+                            activeValues = activeValues,
+                            staffList = staffList,
+                            isPinned = true,
+                            drawerWidthDp = 282
+                        )
+                    }
                 }
             }
 
-            // Floating Drawer (when open and NOT pinned)
-            if (drawerOpen && !drawerPinned) {
-                Box(modifier = Modifier.align(Alignment.CenterStart).fillMaxHeight()) {
+            // Bottom System-Camera Control Dock (Safe-area padded for full-screen gesture bar)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(GeoColors.DarkBar)
+                    .navigationBarsPadding()
+            ) {
+                // Row 1: Shutter & Camera Controls (In-place 90° rotating icons)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(86.dp)
+                        .padding(horizontal = 10.dp)
+                ) {
+                    // Latest record thumbnail
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(44.dp)
+                            .graphicsLayer { rotationZ = animatedRot }
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(GeoColors.DarkSurface)
+                            .border(1.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(6.dp))
+                            .clickable { vm.setTab(AppTab.RECORDS) }
+                    ) {
+                        val thumb = records.firstOrNull()?.thumbPath
+                        if (thumb != null) {
+                            AsyncImage(
+                                model = File(thumb),
+                                contentDescription = "最新记录",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        } else {
+                            Text(
+                                text = records.size.toString(),
+                                style = MonoStyle.copy(color = Color.White, fontSize = 12.sp)
+                            )
+                        }
+                    }
+
+                    // Gallery import
+                    IconButton(onClick = {
+                        lastActivityTick = System.currentTimeMillis()
+                        galleryLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                    }) {
+                        Icon(
+                            Icons.Default.PhotoLibrary,
+                            contentDescription = "相册导入",
+                            tint = Color.White,
+                            modifier = Modifier.graphicsLayer { rotationZ = animatedRot }
+                        )
+                    }
+
+                    // Main Vermilion-Ring Shutter Button (1 photo = 1 record)
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(64.dp)
+                            .clip(CircleShape)
+                            .border(3.dp, GeoColors.Accent, CircleShape)
+                            .padding(5.dp)
+                            .clip(CircleShape)
+                            .background(Color.White)
+                            .clickable {
+                                lastActivityTick = System.currentTimeMillis()
+                                if (cameraSleeping) {
+                                    cameraSleeping = false
+                                    return@clickable
+                                }
+                                val capture = imageCapture
+                                if (capture == null) {
+                                    vm.notify("相机尚未就绪")
+                                    return@clickable
+                                }
+                                capture.targetRotation = captureTargetRotation
+                                val tempFile = File(context.cacheDir, "cap_${System.currentTimeMillis()}.jpg")
+                                val outOpts = ImageCapture.OutputFileOptions.Builder(tempFile).build()
+                                capture.takePicture(
+                                    outOpts,
+                                    ContextCompat.getMainExecutor(context),
+                                    object : ImageCapture.OnImageSavedCallback {
+                                        override fun onImageSaved(res: ImageCapture.OutputFileResults) {
+                                            vm.createRecordFromCapturedFile(tempFile)
+                                        }
+
+                                        override fun onError(exc: ImageCaptureException) {
+                                            vm.notify("拍摄失败: ${exc.message}")
+                                        }
+                                    }
+                                )
+                            }
+                    ) {}
+
+                    // Flip camera
+                    IconButton(onClick = {
+                        lastActivityTick = System.currentTimeMillis()
+                        lensFacing = if (lensFacing == CameraSelector.LENS_FACING_BACK)
+                            CameraSelector.LENS_FACING_FRONT else CameraSelector.LENS_FACING_BACK
+                    }) {
+                        Icon(
+                            Icons.Default.Cameraswitch,
+                            contentDescription = "翻转镜头",
+                            tint = Color.White,
+                            modifier = Modifier.graphicsLayer { rotationZ = animatedRot }
+                        )
+                    }
+
+                    // Grid toggle
+                    IconButton(onClick = {
+                        lastActivityTick = System.currentTimeMillis()
+                        vm.toggleGrid()
+                    }) {
+                        Icon(
+                            imageVector = if (showGrid) Icons.Default.GridOn else Icons.Default.GridOff,
+                            contentDescription = "网格",
+                            tint = if (showGrid) Color.White else Color.Gray,
+                            modifier = Modifier.graphicsLayer { rotationZ = animatedRot }
+                        )
+                    }
+                }
+
+                HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
+
+                // Row 2: 3-Tab Dark Navigation Bar
+                Row(
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(54.dp)
+                        .background(Color(0xFF0B0D11))
+                ) {
+                    DarkNavItem("拍摄", Icons.Default.CameraAlt, selected = true, rot = animatedRot) {}
+                    DarkNavItem("记录", Icons.Default.ListAlt, selected = false, rot = animatedRot) {
+                        vm.setTab(AppTab.RECORDS)
+                    }
+                    DarkNavItem("配置", Icons.Default.Tune, selected = false, rot = animatedRot) {
+                        vm.setTab(AppTab.CONFIG)
+                    }
+                }
+            }
+        }
+
+        // LAYER 1: FLOATING DRAWER (When open & NOT pinned — full-height, zero overlap, 100% interactive with IME)
+        if (drawerOpen && !drawerPinned) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .zIndex(20f)
+                    .background(Color(0x88000000))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = { vm.setDrawerOpen(false) }
+                    )
+            ) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.CenterStart)
+                        .fillMaxHeight()
+                        .statusBarsPadding()
+                        .navigationBarsPadding()
+                        .displayCutoutPadding()
+                        .imePadding()
+                ) {
                     CaptureDrawerPanel(
                         vm = vm,
                         fields = fields,
@@ -184,191 +541,11 @@ fun CaptureScreen(
                         activeRecord = activeRecord,
                         activeValues = activeValues,
                         staffList = staffList,
-                        isPinned = false
+                        isPinned = false,
+                        drawerWidthDp = 318
                     )
                 }
             }
-
-            // Top-Left Minimal Arrow Trigger ONLY (No vertical bar!)
-            if (!drawerOpen) {
-                Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = Color(0xAA111318),
-                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
-                    modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .padding(start = 14.dp, top = 14.dp)
-                        .size(40.dp)
-                        .clickable { vm.setDrawerOpen(true) }
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                            contentDescription = "展开表单",
-                            tint = Color.White
-                        )
-                    }
-                }
-            }
-
-            // Minimal Top HUD Pills (offset right of the 40dp arrow when collapsed)
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .padding(
-                        start = if (!drawerOpen) 66.dp else 14.dp,
-                        top = 14.dp,
-                        end = 14.dp
-                    )
-            ) {
-                // Project & Count pill
-                Surface(
-                    color = Color(0xAA111318),
-                    shape = RoundedCornerShape(6.dp),
-                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f))
-                ) {
-                    Text(
-                        text = "${activeProject?.name ?: "默认项目"} · ${records.size}",
-                        color = Color.White,
-                        fontSize = 12.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                    )
-                }
-
-                // Live GPS + Compass pill (tap to manually set/override GPS)
-                Surface(
-                    color = Color(0xAA111318),
-                    shape = RoundedCornerShape(6.dp),
-                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
-                    modifier = Modifier.clickable { showManualGpsDialog = true }
-                ) {
-                    val coordText = if (telemetry.latitude != null && telemetry.longitude != null) {
-                        val acc = telemetry.accuracy?.let { " ±${it.toInt()}m" } ?: ""
-                        val az = telemetry.azimuth?.let { " · ${it}°" } ?: ""
-                        String.format(Locale.US, "%.5f, %.5f%s%s", telemetry.latitude, telemetry.longitude, acc, az)
-                    } else {
-                        val az = telemetry.azimuth?.let { " · ${it}°" } ?: ""
-                        "GPS 定位中...$az"
-                    }
-                    Text(
-                        text = coordText,
-                        style = MonoStyle.copy(fontSize = 11.sp, color = Color.White),
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                    )
-                }
-            }
-        }
-
-        // Right Vertical Shutter Rail (76dp)
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.SpaceEvenly,
-            modifier = Modifier
-                .width(76.dp)
-                .fillMaxHeight()
-                .background(GeoColors.DarkBar)
-                .padding(vertical = 12.dp)
-        ) {
-            IconButton(onClick = { vm.toggleGrid() }) {
-                Icon(
-                    imageVector = if (showGrid) Icons.Default.GridOn else Icons.Default.GridOff,
-                    contentDescription = "网格",
-                    tint = if (showGrid) Color.White else Color.Gray
-                )
-            }
-
-            IconButton(onClick = {
-                lensFacing = if (lensFacing == CameraSelector.LENS_FACING_BACK)
-                    CameraSelector.LENS_FACING_FRONT else CameraSelector.LENS_FACING_BACK
-            }) {
-                Icon(Icons.Default.Cameraswitch, contentDescription = "翻转镜头", tint = Color.White)
-            }
-
-            // Main Vermilion Shutter Button (1 photo = 1 record)
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .size(60.dp)
-                    .clip(CircleShape)
-                    .border(3.dp, GeoColors.Accent, CircleShape)
-                    .padding(5.dp)
-                    .clip(CircleShape)
-                    .background(Color.White)
-                    .clickable {
-                        val capture = imageCapture
-                        if (capture == null) {
-                            vm.notify("相机尚未就绪")
-                            return@clickable
-                        }
-                        val tempFile = File(context.cacheDir, "cap_${System.currentTimeMillis()}.jpg")
-                        val outOpts = ImageCapture.OutputFileOptions.Builder(tempFile).build()
-                        capture.takePicture(
-                            outOpts,
-                            ContextCompat.getMainExecutor(context),
-                            object : ImageCapture.OnImageSavedCallback {
-                                override fun onImageSaved(res: ImageCapture.OutputFileResults) {
-                                    vm.createRecordFromCapturedFile(tempFile)
-                                }
-
-                                override fun onError(exc: ImageCaptureException) {
-                                    vm.notify("拍摄失败: ${exc.message}")
-                                }
-                            }
-                        )
-                    }
-            ) {}
-
-            IconButton(onClick = {
-                galleryLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-            }) {
-                Icon(Icons.Default.PhotoLibrary, contentDescription = "相册导入", tint = Color.White)
-            }
-
-            // Latest record thumbnail
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .size(42.dp)
-                    .clip(RoundedCornerShape(6.dp))
-                    .background(GeoColors.DarkSurface)
-                    .border(1.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(6.dp))
-                    .clickable { vm.setTab(AppTab.RECORDS) }
-            ) {
-                val thumb = records.firstOrNull()?.thumbPath
-                if (thumb != null) {
-                    AsyncImage(
-                        model = File(thumb),
-                        contentDescription = "最新记录",
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                } else {
-                    Text(
-                        text = records.size.toString(),
-                        style = MonoStyle.copy(color = Color.White, fontSize = 12.sp)
-                    )
-                }
-            }
-        }
-
-        // Far-Right Vertical 3-Tab Navigation Bar (58dp)
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center,
-            modifier = Modifier
-                .width(58.dp)
-                .fillMaxHeight()
-                .background(Color(0xFF0B0D11))
-        ) {
-            VerticalNavItem("拍摄", Icons.Default.CameraAlt, selected = true) { }
-            Spacer(Modifier.height(18.dp))
-            VerticalNavItem("记录", Icons.Default.ListAlt, selected = false) { vm.setTab(AppTab.RECORDS) }
-            Spacer(Modifier.height(18.dp))
-            VerticalNavItem("配置", Icons.Default.Tune, selected = false) { vm.setTab(AppTab.CONFIG) }
         }
     }
 
@@ -390,7 +567,6 @@ fun CaptureScreen(
                     val lon = lonText.toDoubleOrNull()
                     if (lat != null && lon != null) {
                         vm.telemetryManager.setManualLocation(lat, lon)
-                        vm.notify("已应用手动坐标")
                     }
                     showManualGpsDialog = false
                 }) { Text("应用", color = GeoColors.Accent) }
@@ -413,14 +589,23 @@ private fun CaptureDrawerPanel(
     activeRecord: com.geolog.app.data.RecordEntity?,
     activeValues: Map<String, String>,
     staffList: List<String>,
-    isPinned: Boolean
+    isPinned: Boolean,
+    drawerWidthDp: Int
 ) {
     val currIdx = if (activeRecord != null) records.indexOfFirst { it.id == activeRecord.id } else -1
 
     Surface(
         color = GeoColors.Surface,
         border = BorderStroke(1.dp, GeoColors.Border),
-        modifier = Modifier.width(332.dp).fillMaxHeight()
+        modifier = Modifier
+            .width(drawerWidthDp.dp)
+            .fillMaxHeight()
+            // Consume background clicks cleanly without blocking child input controls
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = {}
+            )
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
             // Drawer Header
@@ -429,24 +614,23 @@ private fun CaptureDrawerPanel(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(GeoColors.Canvas)
-                    .padding(horizontal = 6.dp, vertical = 6.dp)
+                    .padding(horizontal = 4.dp, vertical = 6.dp)
             ) {
                 IconButton(onClick = { vm.setDrawerOpen(false) }, modifier = Modifier.size(36.dp)) {
                     Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, contentDescription = "收起", tint = GeoColors.Ink)
                 }
 
-                // Record pager < PT_001 >
                 IconButton(
                     onClick = {
                         if (currIdx in 0 until records.lastIndex) vm.selectRecord(records[currIdx + 1].id)
                     },
                     enabled = currIdx in 0 until records.lastIndex,
-                    modifier = Modifier.size(30.dp)
+                    modifier = Modifier.size(28.dp)
                 ) {
                     Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, contentDescription = "上一条", modifier = Modifier.size(18.dp))
                 }
                 Text(
-                    text = activeRecord?.code ?: "暂无记录",
+                    text = activeRecord?.code ?: "—",
                     style = MonoStyle.copy(fontSize = 13.sp, fontWeight = FontWeight.Bold, color = GeoColors.Ink)
                 )
                 IconButton(
@@ -454,26 +638,23 @@ private fun CaptureDrawerPanel(
                         if (currIdx > 0) vm.selectRecord(records[currIdx - 1].id)
                     },
                     enabled = currIdx > 0,
-                    modifier = Modifier.size(30.dp)
+                    modifier = Modifier.size(28.dp)
                 ) {
                     Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = "下一条", modifier = Modifier.size(18.dp))
                 }
 
                 Spacer(Modifier.weight(1f))
 
-                // + Create without photo
                 IconButton(onClick = { vm.createRecordWithoutPhoto() }, modifier = Modifier.size(34.dp)) {
                     Icon(Icons.Default.Add, contentDescription = "无图新建", tint = GeoColors.Accent, modifier = Modifier.size(20.dp))
                 }
 
-                // Copy previous
                 if (activeRecord != null && records.size > 1) {
-                    IconButton(onClick = { vm.copyPreviousValuesInto(activeRecord) }, modifier = Modifier.size(34.dp)) {
+                    IconButton(onClick = { vm.copyPreviousValuesInto(activeRecord) }, modifier = Modifier.size(32.dp)) {
                         Icon(Icons.Default.ContentCopy, contentDescription = "复用上条", tint = GeoColors.InkMuted, modifier = Modifier.size(17.dp))
                     }
                 }
 
-                // Pin toggle
                 IconButton(onClick = { vm.toggleDrawerPin() }, modifier = Modifier.size(34.dp)) {
                     Icon(
                         imageVector = Icons.Default.PushPin,
@@ -489,17 +670,10 @@ private fun CaptureDrawerPanel(
             Column(
                 modifier = Modifier
                     .weight(1f)
+                    .imePadding()
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = 12.dp, vertical = 8.dp)
             ) {
-                if (activeRecord == null) {
-                    Text(
-                        text = "直接拍照或点击右上角「+」新建记录，亦可直接填写下方字段自动建档。",
-                        fontSize = 12.sp,
-                        color = GeoColors.InkMuted,
-                        modifier = Modifier.padding(bottom = 8.dp)
-                    )
-                }
                 fields.forEach { field ->
                     DynamicFieldInput(
                         field = field,
@@ -514,36 +688,39 @@ private fun CaptureDrawerPanel(
                         }
                     )
                 }
-                Spacer(Modifier.height(24.dp))
+                Spacer(Modifier.height(28.dp))
             }
         }
     }
 }
 
 @Composable
-private fun VerticalNavItem(
+private fun DarkNavItem(
     label: String,
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     selected: Boolean,
+    rot: Float,
     onClick: () -> Unit
 ) {
-    Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
         modifier = Modifier
             .clip(RoundedCornerShape(8.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 8.dp)
+            .padding(horizontal = 16.dp, vertical = 8.dp)
     ) {
         Icon(
             imageVector = icon,
             contentDescription = label,
             tint = if (selected) GeoColors.Accent else Color(0xFF8B92A0),
-            modifier = Modifier.size(22.dp)
+            modifier = Modifier
+                .size(20.dp)
+                .graphicsLayer { rotationZ = rot }
         )
-        Spacer(Modifier.height(3.dp))
         Text(
             text = label,
-            fontSize = 10.sp,
+            fontSize = 12.sp,
             color = if (selected) Color.White else Color(0xFF8B92A0)
         )
     }
@@ -552,12 +729,15 @@ private fun VerticalNavItem(
 @Composable
 private fun CameraPreviewSurface(
     lensFacing: Int,
+    targetRotation: Int,
     onImageCaptureReady: (ImageCapture) -> Unit
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val previewView = remember {
         PreviewView(context).apply {
+            // TextureView mode prevents SurfaceView z-fighting and guarantees Compose drawer touch works 100%
+            implementationMode = PreviewView.ImplementationMode.COMPATIBLE
             scaleType = PreviewView.ScaleType.FILL_CENTER
         }
     }
@@ -567,12 +747,26 @@ private fun CameraPreviewSurface(
         future.addListener({
             try {
                 val provider = future.get()
-                val preview = Preview.Builder().build().also {
-                    it.setSurfaceProvider(previewView.surfaceProvider)
-                }
+                // Limit preview resolution to 720p to minimize ISP heat & battery drain
+                val lowHeatPreviewSelector = ResolutionSelector.Builder()
+                    .setResolutionStrategy(
+                        ResolutionStrategy(
+                            Size(1280, 720),
+                            ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER
+                        )
+                    )
+                    .build()
+
+                val preview = Preview.Builder()
+                    .setResolutionSelector(lowHeatPreviewSelector)
+                    .build()
+                    .also { it.setSurfaceProvider(previewView.surfaceProvider) }
+
                 val capture = ImageCapture.Builder()
                     .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
+                    .setTargetRotation(targetRotation)
                     .build()
+
                 val selector = CameraSelector.Builder().requireLensFacing(lensFacing).build()
                 provider.unbindAll()
                 provider.bindToLifecycle(lifecycleOwner, selector, preview, capture)

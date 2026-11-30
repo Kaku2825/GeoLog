@@ -10,11 +10,13 @@ import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
 import android.os.Bundle
+import android.os.SystemClock
 import com.geolog.app.data.LiveTelemetry
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 class TelemetryManager(context: Context) : LocationListener, SensorEventListener {
@@ -28,47 +30,62 @@ class TelemetryManager(context: Context) : LocationListener, SensorEventListener
     private val geomagnetic = FloatArray(3)
     private var hasGravity = false
     private var hasGeomagnetic = false
-    private var started = false
+
+    private var locationActive = false
+    private var compassActive = false
+    private var lastCompassEmitMs = 0L
+    private var lastEmittedDeg = -1
 
     @SuppressLint("MissingPermission")
-    fun start(hasLocationPermission: Boolean) {
-        if (started) return
-        started = true
-
-        if (hasLocationPermission) {
-            try {
-                val gpsLast = locationManager.getLastKnownLocation(LocationManager.GPS_PROVIDER)
-                val netLast = locationManager.getLastKnownLocation(LocationManager.NETWORK_PROVIDER)
-                val best = listOfNotNull(gpsLast, netLast).maxByOrNull { it.time }
-                if (best != null && !_telemetry.value.isManualLocation) {
-                    applyLocation(best)
-                }
-                if (locationManager.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
-                    locationManager.requestLocationUpdates(LocationManager.GPS_PROVIDER, 2500L, 1f, this)
-                }
-                if (locationManager.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
-                    locationManager.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, 4000L, 2f, this)
-                }
-            } catch (_: Exception) {
+    fun startLocation(hasLocationPermission: Boolean) {
+        if (!hasLocationPermission || locationActive) return
+        locationActive = true
+        try {
+            val gpsLast = locationManager.getLastKnownLocation(LocationManager.GPS_PROVIDER)
+            val netLast = locationManager.getLastKnownLocation(LocationManager.NETWORK_PROVIDER)
+            val best = listOfNotNull(gpsLast, netLast).maxByOrNull { it.time }
+            if (best != null && !_telemetry.value.isManualLocation) {
+                applyLocation(best)
             }
-        }
-
-        sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)?.let {
-            sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_UI)
-        }
-        sensorManager.getDefaultSensor(Sensor.TYPE_MAGNETIC_FIELD)?.let {
-            sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_UI)
+            if (locationManager.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
+                locationManager.requestLocationUpdates(LocationManager.GPS_PROVIDER, 3000L, 2f, this)
+            }
+            if (locationManager.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
+                locationManager.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, 5000L, 5f, this)
+            }
+        } catch (_: Exception) {
         }
     }
 
-    fun stop() {
-        if (!started) return
-        started = false
+    fun stopLocation() {
+        if (!locationActive) return
+        locationActive = false
         try {
             locationManager.removeUpdates(this)
         } catch (_: Exception) {
         }
+    }
+
+    fun startCompass() {
+        if (compassActive) return
+        compassActive = true
+        sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)?.let {
+            sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_NORMAL)
+        }
+        sensorManager.getDefaultSensor(Sensor.TYPE_MAGNETIC_FIELD)?.let {
+            sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_NORMAL)
+        }
+    }
+
+    fun stopCompass() {
+        if (!compassActive) return
+        compassActive = false
         sensorManager.unregisterListener(this)
+    }
+
+    fun stopAll() {
+        stopLocation()
+        stopCompass()
     }
 
     fun setManualLocation(lat: Double, lon: Double) {
@@ -111,14 +128,26 @@ class TelemetryManager(context: Context) : LocationListener, SensorEventListener
                 hasGeomagnetic = true
             }
         }
-        if (hasGravity && hasGeomagnetic) {
-            val r = FloatArray(9)
-            val i = FloatArray(9)
-            if (SensorManager.getRotationMatrix(r, i, gravity, geomagnetic)) {
-                val orientation = FloatArray(3)
-                SensorManager.getOrientation(r, orientation)
-                var deg = Math.toDegrees(orientation[0].toDouble()).roundToInt()
-                deg = ((deg % 360) + 360) % 360
+        if (!hasGravity || !hasGeomagnetic) return
+
+        // Throttle to max 4Hz and >= 3 degree delta to prevent recomposition heat
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastCompassEmitMs < 250L) return
+
+        val r = FloatArray(9)
+        val i = FloatArray(9)
+        if (SensorManager.getRotationMatrix(r, i, gravity, geomagnetic)) {
+            val orientation = FloatArray(3)
+            SensorManager.getOrientation(r, orientation)
+            var deg = Math.toDegrees(orientation[0].toDouble()).roundToInt()
+            deg = ((deg % 360) + 360) % 360
+            val delta = if (lastEmittedDeg < 0) 999 else {
+                val diff = abs(deg - lastEmittedDeg)
+                minOf(diff, 360 - diff)
+            }
+            if (delta >= 3) {
+                lastEmittedDeg = deg
+                lastCompassEmitMs = now
                 _telemetry.update { it.copy(azimuth = deg) }
             }
         }

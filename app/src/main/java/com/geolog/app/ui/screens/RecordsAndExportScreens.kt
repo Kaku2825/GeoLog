@@ -15,8 +15,11 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -59,7 +62,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -84,7 +86,11 @@ import java.util.Locale
 
 @Composable
 fun PortraitBottomNav(activeTab: AppTab, onSelect: (AppTab) -> Unit) {
-    NavigationBar(containerColor = GeoColors.Surface, tonalElevation = 0.dp) {
+    NavigationBar(
+        containerColor = GeoColors.Surface,
+        tonalElevation = 0.dp,
+        modifier = Modifier.navigationBarsPadding()
+    ) {
         NavigationBarItem(
             selected = activeTab == AppTab.CAPTURE,
             onClick = { onSelect(AppTab.CAPTURE) },
@@ -143,7 +149,7 @@ fun RecordsScreen(vm: GeoLogViewModel) {
     Scaffold(
         containerColor = GeoColors.Canvas,
         topBar = {
-            Column(modifier = Modifier.background(GeoColors.Surface)) {
+            Column(modifier = Modifier.background(GeoColors.Surface).statusBarsPadding()) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)
@@ -156,7 +162,7 @@ fun RecordsScreen(vm: GeoLogViewModel) {
                             color = GeoColors.Ink
                         )
                         Text(
-                            text = "${records.size} 条记录",
+                            text = "${records.size} 条",
                             style = MonoStyle.copy(fontSize = 11.sp, color = GeoColors.InkMuted)
                         )
                     }
@@ -190,7 +196,7 @@ fun RecordsScreen(vm: GeoLogViewModel) {
                 modifier = Modifier.fillMaxSize().padding(padding),
                 contentAlignment = Alignment.Center
             ) {
-                Text("暂无记录，去拍摄或点击右上角「新建」", color = GeoColors.InkMuted, fontSize = 13.sp)
+                Text("暂无记录", color = GeoColors.InkMuted, fontSize = 13.sp)
             }
         } else {
             LazyColumn(
@@ -274,6 +280,7 @@ fun RecordsScreen(vm: GeoLogViewModel) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .imePadding()
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = 16.dp, vertical = 8.dp)
             ) {
@@ -312,7 +319,7 @@ fun RecordsScreen(vm: GeoLogViewModel) {
                         onValueChange = { vm.updateRecordField(editingRecord, field.id, it) }
                     )
                 }
-                Spacer(Modifier.height(28.dp))
+                Spacer(Modifier.height(32.dp))
             }
         }
     }
@@ -353,7 +360,7 @@ fun ExportScreen(vm: GeoLogViewModel) {
     Scaffold(
         containerColor = GeoColors.Canvas,
         topBar = {
-            Column(modifier = Modifier.background(GeoColors.Surface)) {
+            Column(modifier = Modifier.background(GeoColors.Surface).statusBarsPadding()) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp)
@@ -361,7 +368,7 @@ fun ExportScreen(vm: GeoLogViewModel) {
                     IconButton(onClick = { vm.setTab(AppTab.RECORDS) }) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
                     }
-                    Text("数据导出 · ${activeProject?.name ?: ""}", fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                    Text("导出", fontSize = 17.sp, fontWeight = FontWeight.Bold)
                 }
                 HorizontalDivider(color = GeoColors.Border)
             }
@@ -376,7 +383,7 @@ fun ExportScreen(vm: GeoLogViewModel) {
                 .verticalScroll(rememberScrollState())
                 .padding(14.dp)
         ) {
-            Text("单文件极速导出 (${records.size} 条)", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = GeoColors.InkMuted)
+            Text("单文件 (${records.size})", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = GeoColors.InkMuted)
             Surface(color = GeoColors.Surface, shape = RoundedCornerShape(8.dp), border = BorderStroke(1.dp, GeoColors.Border)) {
                 Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
@@ -384,38 +391,38 @@ fun ExportScreen(vm: GeoLogViewModel) {
                             onClick = { exportSingle("csv", "text/csv") { DataExporter.buildCsv(fields, it) } },
                             modifier = Modifier.weight(1f),
                             shape = RoundedCornerShape(6.dp)
-                        ) { Text("CSV (Excel)", fontSize = 12.sp, color = GeoColors.Ink) }
+                        ) { Text("CSV", fontSize = 12.sp, color = GeoColors.Ink) }
 
                         OutlinedButton(
                             onClick = { exportSingle("json", "application/json") { DataExporter.buildJson(activeProject!!, fields, it) } },
                             modifier = Modifier.weight(1f),
                             shape = RoundedCornerShape(6.dp)
-                        ) { Text("JSON 结构", fontSize = 12.sp, color = GeoColors.Ink) }
+                        ) { Text("JSON", fontSize = 12.sp, color = GeoColors.Ink) }
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                         OutlinedButton(
                             onClick = { exportSingle("geojson", "application/geo+json") { DataExporter.buildGeoJson(fields, it) } },
                             modifier = Modifier.weight(1f),
                             shape = RoundedCornerShape(6.dp)
-                        ) { Text("GeoJSON (QGIS)", fontSize = 12.sp, color = GeoColors.Ink) }
+                        ) { Text("GeoJSON", fontSize = 12.sp, color = GeoColors.Ink) }
 
                         OutlinedButton(
                             onClick = { exportSingle("kml", "application/vnd.google-earth.kml+xml") { DataExporter.buildKml(activeProject!!, fields, it) } },
                             modifier = Modifier.weight(1f),
                             shape = RoundedCornerShape(6.dp)
-                        ) { Text("KML (奥维/GE)", fontSize = 12.sp, color = GeoColors.Ink) }
+                        ) { Text("KML", fontSize = 12.sp, color = GeoColors.Ink) }
                     }
                 }
             }
 
-            Text("自定义组合打包 (.ZIP)", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = GeoColors.InkMuted)
+            Text("ZIP 打包", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = GeoColors.InkMuted)
             Surface(color = GeoColors.Surface, shape = RoundedCornerShape(8.dp), border = BorderStroke(1.dp, GeoColors.Border)) {
                 Column(modifier = Modifier.padding(12.dp)) {
-                    ZipOptionRow("CSV 表格 (UTF-8 BOM)", zipCsv) { zipCsv = it }
-                    ZipOptionRow("JSON 元数据与记录", zipJson) { zipJson = it }
-                    ZipOptionRow("GeoJSON 点位图层 (EPSG:4326)", zipGeoJson) { zipGeoJson = it }
-                    ZipOptionRow("KML 地理标记", zipKml) { zipKml = it }
-                    ZipOptionRow("photos/ 现场照片原图", zipPhotos) { zipPhotos = it }
+                    ZipOptionRow("CSV", zipCsv) { zipCsv = it }
+                    ZipOptionRow("JSON", zipJson) { zipJson = it }
+                    ZipOptionRow("GeoJSON", zipGeoJson) { zipGeoJson = it }
+                    ZipOptionRow("KML", zipKml) { zipKml = it }
+                    ZipOptionRow("照片原图", zipPhotos) { zipPhotos = it }
 
                     Spacer(Modifier.height(10.dp))
                     Button(
@@ -440,17 +447,8 @@ fun ExportScreen(vm: GeoLogViewModel) {
                         shape = RoundedCornerShape(6.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = GeoColors.Accent)
                     ) {
-                        Text("打包并分享 ZIP 数据包")
+                        Text("导出 ZIP")
                     }
-                }
-            }
-
-            Surface(color = GeoColors.Surface, shape = RoundedCornerShape(8.dp), border = BorderStroke(1.dp, GeoColors.Border)) {
-                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text("QGIS 快速导入提示", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                    Text("1. 解压 ZIP 后，直接将 survey_data.geojson 拖入 QGIS 画布（坐标系 WGS84 / EPSG:4326）。", fontSize = 12.sp, color = GeoColors.InkMuted)
-                    Text("2. 双击图层 → 属性表单 → 选择 photo_path 字段 → 控件类型设为「附件 (Attachment)」。", fontSize = 12.sp, color = GeoColors.InkMuted)
-                    Text("3. 勾选「相对路径」与「集成文档查看器」，即可在 QGIS 中点选点位直接看图。", fontSize = 12.sp, color = GeoColors.InkMuted)
                 }
             }
         }

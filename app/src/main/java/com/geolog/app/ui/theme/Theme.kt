@@ -21,6 +21,26 @@ object GeoColors {
     val DarkBar = Color(0xFF111318)
     val DarkSurface = Color(0xFF1C2028)
     val Success = Color(0xFF1B8A5A)
+
+    val OptionPaletteHex = listOf(
+        "#111318", // Charcoal
+        "#E8451E", // Vermilion
+        "#2563EB", // Cobalt
+        "#16A34A", // Emerald
+        "#D97706", // Amber
+        "#7C3AED", // Violet
+        "#0891B2", // Cyan
+        "#64748B"  // Slate
+    )
+
+    fun parseHexColor(hex: String?, fallback: Color = Ink): Color {
+        if (hex.isNullOrBlank()) return fallback
+        return try {
+            Color(android.graphics.Color.parseColor(hex))
+        } catch (_: Exception) {
+            fallback
+        }
+    }
 }
 
 private val LightColors = lightColorScheme(

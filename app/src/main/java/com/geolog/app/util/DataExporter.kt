@@ -55,7 +55,7 @@ object DataExporter {
 
     fun buildCsv(fields: List<FieldDefinition>, records: List<RecordEntity>): String {
         val sb = StringBuilder()
-        sb.append("\uFEFF") // UTF-8 BOM for Excel / WPS
+        sb.append("\uFEFF")
         val headers = mutableListOf(
             "point_id", "timestamp", "latitude", "longitude", "accuracy_m", "azimuth_deg", "photo_path"
         )

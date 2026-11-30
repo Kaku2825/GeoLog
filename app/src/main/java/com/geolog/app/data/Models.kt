@@ -64,6 +64,13 @@ data class FieldDefinition(
     fun isLiveEnabled(): Boolean = resolvedDefaultMode() == DefaultMode.LIVE
 }
 
+@Serializable
+data class SavedTemplate(
+    val id: String,
+    val name: String,
+    val fields: List<FieldDefinition>
+)
+
 @Entity(tableName = "projects")
 data class ProjectEntity(
     @PrimaryKey val id: String,

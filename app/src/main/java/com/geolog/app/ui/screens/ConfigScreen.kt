@@ -22,12 +22,14 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material3.AlertDialog
@@ -49,6 +51,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -60,8 +63,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -70,6 +76,7 @@ import com.geolog.app.data.DefaultMode
 import com.geolog.app.data.FieldDefinition
 import com.geolog.app.data.FieldType
 import com.geolog.app.data.PhotoQuality
+import com.geolog.app.data.SavedTemplate
 import com.geolog.app.ui.theme.GeoColors
 import com.geolog.app.ui.theme.MonoStyle
 import com.geolog.app.viewmodel.GeoLogViewModel
@@ -83,14 +90,30 @@ fun ConfigScreen(vm: GeoLogViewModel) {
     val photoQuality by vm.photoQuality.collectAsState()
     val staffList by vm.staffList.collectAsState()
     val activeStaff by vm.activeStaff.collectAsState()
+    val savedTemplates by vm.savedTemplates.collectAsState()
 
     val activeProject = projects.find { it.id == activeProjectId }
     val fields = remember(activeProject) { vm.decodeFields(activeProject) }
 
     var showNewProjectDialog by remember { mutableStateOf(false) }
+    var showSaveTemplateDialog by remember { mutableStateOf(false) }
     var showFieldEditor by remember { mutableStateOf(false) }
     var editingField by remember { mutableStateOf<FieldDefinition?>(null) }
     var newStaffText by remember { mutableStateOf("") }
+
+    // Click already-selected project chip (select then click again) to rename inline
+    var renamingProjectId by remember { mutableStateOf<String?>(null) }
+    var renameDraft by remember { mutableStateOf("") }
+    val renameFocusRequester = remember { FocusRequester() }
+
+    LaunchedEffect(renamingProjectId) {
+        if (renamingProjectId != null) {
+            try {
+                renameFocusRequester.requestFocus()
+            } catch (_: Exception) {
+            }
+        }
+    }
 
     Scaffold(
         containerColor = GeoColors.Canvas,
@@ -123,20 +146,78 @@ fun ConfigScreen(vm: GeoLogViewModel) {
                 .verticalScroll(rememberScrollState())
                 .padding(14.dp)
         ) {
-            // 1. Project Switcher
-            SectionTitle("项目")
+            // 1. Project Switcher (Select then click again to rename inline)
+            SectionTitle("项目（再次点击当前项目可改名）")
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 projects.forEach { proj ->
                     val selected = proj.id == activeProjectId
                     FilterChip(
                         selected = selected,
-                        onClick = { vm.selectProject(proj.id) },
+                        onClick = {
+                            if (selected) {
+                                renamingProjectId = proj.id
+                                renameDraft = proj.name
+                            } else {
+                                renamingProjectId = null
+                                vm.selectProject(proj.id)
+                            }
+                        },
                         label = { Text(proj.name, fontSize = 12.sp) },
+                        trailingIcon = if (selected) {
+                            {
+                                Icon(
+                                    imageVector = Icons.Default.Edit,
+                                    contentDescription = "编辑名称",
+                                    modifier = Modifier.size(13.dp)
+                                )
+                            }
+                        } else null,
                         colors = FilterChipDefaults.filterChipColors(
                             selectedContainerColor = GeoColors.Ink,
-                            selectedLabelColor = Color.White
+                            selectedLabelColor = Color.White,
+                            selectedTrailingIconColor = Color.White.copy(alpha = 0.85f)
                         )
                     )
+                }
+            }
+
+            if (renamingProjectId != null && activeProject != null && renamingProjectId == activeProject.id) {
+                Surface(
+                    color = GeoColors.Surface,
+                    shape = RoundedCornerShape(8.dp),
+                    border = BorderStroke(1.dp, GeoColors.Ink)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp)
+                    ) {
+                        OutlinedTextField(
+                            value = renameDraft,
+                            onValueChange = { renameDraft = it },
+                            label = { Text("修改项目名称", fontSize = 11.sp) },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                            keyboardActions = KeyboardActions(
+                                onDone = {
+                                    vm.renameProject(activeProject, renameDraft)
+                                    renamingProjectId = null
+                                }
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .focusRequester(renameFocusRequester)
+                        )
+                        IconButton(onClick = {
+                            vm.renameProject(activeProject, renameDraft)
+                            renamingProjectId = null
+                        }) {
+                            Icon(Icons.Default.Check, contentDescription = "保存名称", tint = GeoColors.Accent)
+                        }
+                        IconButton(onClick = { renamingProjectId = null }) {
+                            Icon(Icons.Default.Close, contentDescription = "取消", tint = GeoColors.InkMuted)
+                        }
+                    }
                 }
             }
 
@@ -282,9 +363,17 @@ fun ConfigScreen(vm: GeoLogViewModel) {
                 }
             }
 
-            if (projects.size > 1 && activeProject != null) {
-                TextButton(onClick = { vm.deleteProject(activeProject) }) {
-                    Text("删除当前项目「${activeProject.name}」", color = GeoColors.Accent, fontSize = 12.sp)
+            // 5. Bottom Project Actions (Save as Template matches Delete Project style)
+            if (activeProject != null) {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    TextButton(onClick = { showSaveTemplateDialog = true }) {
+                        Text("将当前项目「${activeProject.name}」保存到模板", color = GeoColors.Ink, fontSize = 12.sp)
+                    }
+                    if (projects.size > 1) {
+                        TextButton(onClick = { vm.deleteProject(activeProject) }) {
+                            Text("删除当前项目「${activeProject.name}」", color = GeoColors.Accent, fontSize = 12.sp)
+                        }
+                    }
                 }
             }
 
@@ -292,37 +381,99 @@ fun ConfigScreen(vm: GeoLogViewModel) {
         }
     }
 
-    // New Project Dialog
+    if (showSaveTemplateDialog && activeProject != null) {
+        var templateName by remember(activeProject) { mutableStateOf("${activeProject.name} 模板") }
+        AlertDialog(
+            onDismissRequest = { showSaveTemplateDialog = false },
+            title = { Text("保存为模板", fontSize = 16.sp, fontWeight = FontWeight.Bold) },
+            text = {
+                OutlinedTextField(
+                    value = templateName,
+                    onValueChange = { templateName = it },
+                    label = { Text("模板名称") },
+                    singleLine = true
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    vm.saveProjectAsTemplate(activeProject, templateName)
+                    showSaveTemplateDialog = false
+                }) { Text("保存", color = GeoColors.Accent) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showSaveTemplateDialog = false }) { Text("取消") }
+            }
+        )
+    }
+
     if (showNewProjectDialog) {
         var name by remember { mutableStateOf("") }
-        var templateIdx by remember { mutableIntStateOf(0) }
-        val templates = listOf("通用现场拍摄", "设施与环境巡检", "自然与生态观测", "空白自定义")
+        var builtinIdx by remember { mutableIntStateOf(0) }
+        var selectedCustomTemplate by remember { mutableStateOf<SavedTemplate?>(null) }
+        val builtinTemplates = listOf("通用现场拍摄", "设施与环境巡检", "自然与生态观测", "空白自定义")
+
         AlertDialog(
             onDismissRequest = { showNewProjectDialog = false },
             title = { Text("新建项目", fontSize = 16.sp, fontWeight = FontWeight.Bold) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.verticalScroll(rememberScrollState())
+                ) {
                     OutlinedTextField(
                         value = name,
                         onValueChange = { name = it },
                         label = { Text("项目名称") },
                         singleLine = true
                     )
-                    Text("模板", fontSize = 12.sp, color = GeoColors.InkMuted)
+                    Text("内置模板", fontSize = 12.sp, color = GeoColors.InkMuted)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        templates.forEachIndexed { i, t ->
+                        builtinTemplates.forEachIndexed { i, t ->
                             FilterChip(
-                                selected = templateIdx == i,
-                                onClick = { templateIdx = i },
+                                selected = selectedCustomTemplate == null && builtinIdx == i,
+                                onClick = {
+                                    selectedCustomTemplate = null
+                                    builtinIdx = i
+                                },
                                 label = { Text(t, fontSize = 12.sp) }
                             )
+                        }
+                    }
+                    if (savedTemplates.isNotEmpty()) {
+                        Text("已保存模板", fontSize = 12.sp, color = GeoColors.InkMuted)
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            savedTemplates.forEach { tpl ->
+                                val isChosen = selectedCustomTemplate?.id == tpl.id
+                                FilterChip(
+                                    selected = isChosen,
+                                    onClick = { selectedCustomTemplate = tpl },
+                                    label = { Text(tpl.name, fontSize = 12.sp) },
+                                    trailingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Default.Close,
+                                            contentDescription = "删除模板",
+                                            modifier = Modifier
+                                                .size(14.dp)
+                                                .clickable {
+                                                    if (isChosen) selectedCustomTemplate = null
+                                                    vm.deleteSavedTemplate(tpl.id)
+                                                }
+                                        )
+                                    }
+                                )
+                            }
                         }
                     }
                 }
             },
             confirmButton = {
                 TextButton(onClick = {
-                    vm.createProject(name, templateIdx)
+                    val custom = selectedCustomTemplate
+                    if (custom != null) {
+                        vm.createProjectFromSavedTemplate(name, custom)
+                    } else {
+                        vm.createProject(name, builtinIdx)
+                    }
                     showNewProjectDialog = false
                 }) { Text("创建", color = GeoColors.Accent) }
             },
@@ -332,7 +483,6 @@ fun ConfigScreen(vm: GeoLogViewModel) {
         )
     }
 
-    // Airtable-style Field Configurator BottomSheet (Supports both Create & Edit)
     if (showFieldEditor && activeProject != null) {
         FieldEditorSheet(
             initialField = editingField,

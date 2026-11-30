@@ -3,6 +3,7 @@ package com.geolog.app.viewmodel
 import android.app.Application
 import android.content.Context
 import android.net.Uri
+import androidx.camera.core.ImageCapture
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.geolog.app.data.AppTab
@@ -15,6 +16,7 @@ import com.geolog.app.data.PhotoQuality
 import com.geolog.app.data.ProjectEntity
 import com.geolog.app.data.ProjectTemplates
 import com.geolog.app.data.RecordEntity
+import com.geolog.app.data.SavedTemplate
 import com.geolog.app.util.ImageStorage
 import com.geolog.app.util.TelemetryManager
 import kotlinx.coroutines.Dispatchers
@@ -58,11 +60,14 @@ class GeoLogViewModel(application: Application) : AndroidViewModel(application) 
     private val _drawerOpen = MutableStateFlow(false)
     val drawerOpen: StateFlow<Boolean> = _drawerOpen.asStateFlow()
 
-    private val _drawerPinned = MutableStateFlow(false)
-    val drawerPinned: StateFlow<Boolean> = _drawerPinned.asStateFlow()
-
-    private val _showGrid = MutableStateFlow(true)
+    private val _showGrid = MutableStateFlow(prefs.getBoolean("show_grid", true))
     val showGrid: StateFlow<Boolean> = _showGrid.asStateFlow()
+
+    private val _showStatusHud = MutableStateFlow(prefs.getBoolean("show_status_hud", true))
+    val showStatusHud: StateFlow<Boolean> = _showStatusHud.asStateFlow()
+
+    private val _flashMode = MutableStateFlow(ImageCapture.FLASH_MODE_OFF)
+    val flashMode: StateFlow<Int> = _flashMode.asStateFlow()
 
     private val _showOnboarding = MutableStateFlow(!prefs.getBoolean("onboarding_v5_done", false))
     val showOnboarding: StateFlow<Boolean> = _showOnboarding.asStateFlow()
@@ -80,6 +85,9 @@ class GeoLogViewModel(application: Application) : AndroidViewModel(application) 
 
     private val _activeStaff = MutableStateFlow(prefs.getString("active_staff", "记录员A") ?: "记录员A")
     val activeStaff: StateFlow<String> = _activeStaff.asStateFlow()
+
+    private val _savedTemplates = MutableStateFlow(loadSavedTemplates())
+    val savedTemplates: StateFlow<List<SavedTemplate>> = _savedTemplates.asStateFlow()
 
     val projects: StateFlow<List<ProjectEntity>> = projectDao.observeAll()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -115,8 +123,22 @@ class GeoLogViewModel(application: Application) : AndroidViewModel(application) 
         else raw.split("|").filter { it.isNotBlank() }
     }
 
+    private fun loadSavedTemplates(): List<SavedTemplate> {
+        val raw = prefs.getString("saved_templates_json", null) ?: return emptyList()
+        return try {
+            json.decodeFromString(raw)
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    private fun persistSavedTemplates(list: List<SavedTemplate>) {
+        _savedTemplates.value = list
+        prefs.edit().putString("saved_templates_json", json.encodeToString(list)).apply()
+    }
+
     fun setTab(tab: AppTab) {
-        if (tab != AppTab.CAPTURE && !_drawerPinned.value) {
+        if (tab != AppTab.CAPTURE) {
             _drawerOpen.value = false
         }
         _activeTab.value = tab
@@ -130,17 +152,26 @@ class GeoLogViewModel(application: Application) : AndroidViewModel(application) 
 
     fun setDrawerOpen(open: Boolean) {
         _drawerOpen.value = open
-        if (!open) _drawerPinned.value = false
-    }
-
-    fun toggleDrawerPin() {
-        val next = !_drawerPinned.value
-        _drawerPinned.value = next
-        if (next) _drawerOpen.value = true
     }
 
     fun toggleGrid() {
-        _showGrid.value = !_showGrid.value
+        val next = !_showGrid.value
+        _showGrid.value = next
+        prefs.edit().putBoolean("show_grid", next).apply()
+    }
+
+    fun toggleStatusHud() {
+        val next = !_showStatusHud.value
+        _showStatusHud.value = next
+        prefs.edit().putBoolean("show_status_hud", next).apply()
+    }
+
+    fun cycleFlashMode() {
+        _flashMode.value = when (_flashMode.value) {
+            ImageCapture.FLASH_MODE_OFF -> ImageCapture.FLASH_MODE_AUTO
+            ImageCapture.FLASH_MODE_AUTO -> ImageCapture.FLASH_MODE_ON
+            else -> ImageCapture.FLASH_MODE_OFF
+        }
     }
 
     fun finishOnboarding() {
@@ -363,6 +394,34 @@ class GeoLogViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun batchUpdateRecords(recordsToUpdate: List<RecordEntity>, fieldUpdates: Map<String, String>) {
+        if (recordsToUpdate.isEmpty() || fieldUpdates.isEmpty()) return
+        viewModelScope.launch {
+            recordsToUpdate.forEach { rec ->
+                val map = decodeValues(rec).toMutableMap()
+                map.putAll(fieldUpdates)
+                recordDao.update(rec.copy(valuesJson = json.encodeToString(map)))
+            }
+            notify("已批量更新 ${recordsToUpdate.size} 条记录")
+        }
+    }
+
+    fun batchDeleteRecords(recordsToDelete: List<RecordEntity>) {
+        if (recordsToDelete.isEmpty()) return
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                recordsToDelete.forEach { ImageStorage.deletePhotoFiles(it.photoPath, it.thumbPath) }
+            }
+            recordsToDelete.forEach { rec ->
+                recordDao.deleteById(rec.id)
+                if (_activeRecordId.value == rec.id) {
+                    _activeRecordId.value = null
+                }
+            }
+            notify("已删除 ${recordsToDelete.size} 条记录")
+        }
+    }
+
     fun copyPreviousValuesInto(target: RecordEntity) {
         val list = records.value
         val idx = list.indexOfFirst { it.id == target.id }
@@ -404,10 +463,22 @@ class GeoLogViewModel(application: Application) : AndroidViewModel(application) 
             2 -> ProjectTemplates.ecologyFields()
             else -> emptyList()
         }
+        createProjectWithFields(clean, fields)
+    }
+
+    fun createProjectFromSavedTemplate(name: String, template: SavedTemplate) {
+        val clean = name.trim().ifBlank { template.name }
+        val cloned = template.fields.map { f ->
+            f.copy(id = "f_${UUID.randomUUID().toString().take(6)}")
+        }
+        createProjectWithFields(clean, cloned)
+    }
+
+    private fun createProjectWithFields(name: String, fields: List<FieldDefinition>) {
         viewModelScope.launch {
             val proj = ProjectEntity(
                 id = "proj_${UUID.randomUUID().toString().take(8)}",
-                name = clean,
+                name = name,
                 description = "",
                 fieldsJson = json.encodeToString(fields),
                 createdAt = System.currentTimeMillis()
@@ -415,6 +486,36 @@ class GeoLogViewModel(application: Application) : AndroidViewModel(application) 
             projectDao.upsert(proj)
             selectProject(proj.id)
         }
+    }
+
+    fun renameProject(project: ProjectEntity, newName: String) {
+        val clean = newName.trim()
+        if (clean.isBlank()) {
+            notify("项目名称不能为空")
+            return
+        }
+        if (clean == project.name) return
+        viewModelScope.launch {
+            projectDao.upsert(project.copy(name = clean))
+            notify("已重命名为「$clean」")
+        }
+    }
+
+    fun saveProjectAsTemplate(project: ProjectEntity, templateName: String) {
+        val clean = templateName.trim().ifBlank { "${project.name} 模板" }
+        val fields = decodeFields(project)
+        val tpl = SavedTemplate(
+            id = "tpl_${UUID.randomUUID().toString().take(8)}",
+            name = clean,
+            fields = fields
+        )
+        persistSavedTemplates(_savedTemplates.value + tpl)
+        notify("已保存到模板「$clean」")
+    }
+
+    fun deleteSavedTemplate(templateId: String) {
+        persistSavedTemplates(_savedTemplates.value.filterNot { it.id == templateId })
+        notify("已移除自定义模板")
     }
 
     fun updateProjectFields(project: ProjectEntity, newFields: List<FieldDefinition>) {

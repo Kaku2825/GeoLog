@@ -65,7 +65,7 @@ private val workflowSteps = listOf(
     WorkflowStep(
         indexLabel = "01 / 04 · 创建项目",
         title = "按外业任务建独立项目",
-        body = "在「配置」页右上角点「新建项目」，可选通用、巡检、生态或空白模板；不同项目的表单与记录互相独立。",
+        body = "在「配置」页右上角点「新建项目」，可选内置或自定义保存的模板；再次点击已选项目可就地重命名。",
         icon = Icons.Default.CreateNewFolder,
         tab = AppTab.CONFIG,
         anchor = GuideAnchor.TOP_RIGHT_CONFIG
@@ -81,7 +81,7 @@ private val workflowSteps = listOf(
     WorkflowStep(
         indexLabel = "03 / 04 · 创建记录",
         title = "拍照即建档，抽屉随时补录",
-        body = "按下方快门或从相册导入立即创建记录；点左上角箭头拉出属性抽屉，可固定并排录入、复用上条或点「+」无图新建。",
+        body = "支持双指捏合与倍率变焦拍摄；点右上角（横屏左上角）拉出无遮挡记录抽屉边拍边录，点左下计数可快速切项目。",
         icon = Icons.Default.CameraAlt,
         tab = AppTab.CAPTURE,
         anchor = GuideAnchor.BOTTOM_SHUTTER_AND_ARROW
@@ -89,7 +89,7 @@ private val workflowSteps = listOf(
     WorkflowStep(
         indexLabel = "04 / 04 · 导出数据",
         title = "整理点位并多格式导出",
-        body = "在「记录」页点击条目可修改属性或补关联照片；点右上角「导出」可分享 CSV、JSON、GeoJSON、KML 或含原图的 ZIP。",
+        body = "在「记录」页点击单条编辑，长按或点右上多选图标可批量编辑与删除；点「导出」可分享 CSV、JSON、GeoJSON、KML 或 ZIP。",
         icon = Icons.Default.Download,
         tab = AppTab.RECORDS,
         anchor = GuideAnchor.TOP_RIGHT_EXPORT
@@ -130,7 +130,7 @@ fun OnboardingOverlay(
                 BeaconRing(modifier = Modifier.align(Alignment.TopEnd).padding(top = 152.dp, end = 20.dp))
             }
             GuideAnchor.BOTTOM_SHUTTER_AND_ARROW -> {
-                BeaconRing(modifier = Modifier.align(Alignment.TopStart).padding(top = 8.dp, start = 10.dp))
+                BeaconRing(modifier = Modifier.align(Alignment.TopEnd).padding(top = 8.dp, end = 12.dp))
                 BeaconRing(modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 72.dp))
             }
             GuideAnchor.TOP_RIGHT_EXPORT -> {

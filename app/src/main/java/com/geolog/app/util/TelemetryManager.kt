@@ -26,8 +26,12 @@ class TelemetryManager(context: Context) : LocationListener, SensorEventListener
     private val _telemetry = MutableStateFlow(LiveTelemetry())
     val telemetry: StateFlow<LiveTelemetry> = _telemetry.asStateFlow()
 
+    // Pre-allocated arrays to avoid per-event GC allocations and reduce thermal load
     private val gravity = FloatArray(3)
     private val geomagnetic = FloatArray(3)
+    private val rotationMatrix = FloatArray(9)
+    private val inclinationMatrix = FloatArray(9)
+    private val orientationAngles = FloatArray(3)
     private var hasGravity = false
     private var hasGeomagnetic = false
 
@@ -47,11 +51,12 @@ class TelemetryManager(context: Context) : LocationListener, SensorEventListener
             if (best != null && !_telemetry.value.isManualLocation) {
                 applyLocation(best)
             }
-            if (locationManager.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
-                locationManager.requestLocationUpdates(LocationManager.GPS_PROVIDER, 3000L, 2f, this)
-            }
-            if (locationManager.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
-                locationManager.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, 5000L, 5f, this)
+            val gpsOn = locationManager.isProviderEnabled(LocationManager.GPS_PROVIDER)
+            if (gpsOn) {
+                // Single GPS listener at 5s / 3m interval avoids dual-radio heat
+                locationManager.requestLocationUpdates(LocationManager.GPS_PROVIDER, 5000L, 3f, this)
+            } else if (locationManager.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
+                locationManager.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, 6000L, 5f, this)
             }
         } catch (_: Exception) {
         }
@@ -69,11 +74,12 @@ class TelemetryManager(context: Context) : LocationListener, SensorEventListener
     fun startCompass() {
         if (compassActive) return
         compassActive = true
+        // Use hardware FIFO batching (400ms max report latency) to drastically reduce CPU wakeups
         sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)?.let {
-            sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_NORMAL)
+            sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_NORMAL, 400_000)
         }
         sensorManager.getDefaultSensor(Sensor.TYPE_MAGNETIC_FIELD)?.let {
-            sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_NORMAL)
+            sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_NORMAL, 400_000)
         }
     }
 
@@ -130,22 +136,19 @@ class TelemetryManager(context: Context) : LocationListener, SensorEventListener
         }
         if (!hasGravity || !hasGeomagnetic) return
 
-        // Throttle to max 4Hz and >= 3 degree delta to prevent recomposition heat
+        // Throttle to ~2Hz and >= 4 degree delta to minimize UI work and heat
         val now = SystemClock.elapsedRealtime()
-        if (now - lastCompassEmitMs < 250L) return
+        if (now - lastCompassEmitMs < 450L) return
 
-        val r = FloatArray(9)
-        val i = FloatArray(9)
-        if (SensorManager.getRotationMatrix(r, i, gravity, geomagnetic)) {
-            val orientation = FloatArray(3)
-            SensorManager.getOrientation(r, orientation)
-            var deg = Math.toDegrees(orientation[0].toDouble()).roundToInt()
+        if (SensorManager.getRotationMatrix(rotationMatrix, inclinationMatrix, gravity, geomagnetic)) {
+            SensorManager.getOrientation(rotationMatrix, orientationAngles)
+            var deg = Math.toDegrees(orientationAngles[0].toDouble()).roundToInt()
             deg = ((deg % 360) + 360) % 360
             val delta = if (lastEmittedDeg < 0) 999 else {
                 val diff = abs(deg - lastEmittedDeg)
                 minOf(diff, 360 - diff)
             }
-            if (delta >= 3) {
+            if (delta >= 4) {
                 lastEmittedDeg = deg
                 lastCompassEmitMs = now
                 _telemetry.update { it.copy(azimuth = deg) }

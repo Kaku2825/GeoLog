@@ -1,5 +1,7 @@
 package com.geolog.app.ui.components
 
+import android.os.SystemClock
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -22,8 +24,8 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CameraAlt
-import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.Button
@@ -46,6 +48,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import com.geolog.app.data.AppTab
 import com.geolog.app.ui.theme.GeoColors
 import com.geolog.app.ui.theme.MonoStyle
@@ -66,7 +69,7 @@ private val workflowSteps = listOf(
         indexLabel = "01 / 04 · 创建项目",
         title = "按外业任务建独立项目",
         body = "在「配置」页右上角点「新建项目」，可选内置或自定义保存的模板；再次点击已选项目可就地重命名。",
-        icon = Icons.Default.CreateNewFolder,
+        icon = Icons.Default.Add,
         tab = AppTab.CONFIG,
         anchor = GuideAnchor.TOP_RIGHT_CONFIG
     ),
@@ -81,7 +84,7 @@ private val workflowSteps = listOf(
     WorkflowStep(
         indexLabel = "03 / 04 · 创建记录",
         title = "拍照即建档，抽屉随时补录",
-        body = "支持双指捏合与倍率变焦拍摄；点右上角（横屏左上角）拉出无遮挡记录抽屉边拍边录，点左下计数可快速切项目。",
+        body = "支持双指捏合与极简数轴滑杆变焦拍摄；点右上角（横屏左上角）拉出无遮挡记录抽屉边拍边录，点左下计数可快速切项目。",
         icon = Icons.Default.CameraAlt,
         tab = AppTab.CAPTURE,
         anchor = GuideAnchor.BOTTOM_SHUTTER_AND_ARROW
@@ -89,7 +92,7 @@ private val workflowSteps = listOf(
     WorkflowStep(
         indexLabel = "04 / 04 · 导出数据",
         title = "整理点位并多格式导出",
-        body = "在「记录」页点击单条编辑，长按或点右上多选图标可批量编辑与删除；点「导出」可分享 CSV、JSON、GeoJSON、KML 或 ZIP。",
+        body = "在「记录」页点击单条编辑，长按卡片可进入批量编辑与删除；点右上角「导出」可分享 CSV、JSON、GeoJSON、KML 或 ZIP。",
         icon = Icons.Default.Download,
         tab = AppTab.RECORDS,
         anchor = GuideAnchor.TOP_RIGHT_EXPORT
@@ -98,30 +101,45 @@ private val workflowSteps = listOf(
 
 @Composable
 fun OnboardingOverlay(
+    currentTab: AppTab,
     onSwitchTab: (AppTab) -> Unit,
     onFinish: () -> Unit
 ) {
     var stepIndex by remember { mutableIntStateOf(0) }
+    val openedAtMs = remember { SystemClock.elapsedRealtime() }
     val step = workflowSteps[stepIndex]
 
-    LaunchedEffect(stepIndex) {
-        onSwitchTab(step.tab)
+    fun safeFinish() {
+        // Guard against stray touch bounce during initial 250ms entry
+        if (SystemClock.elapsedRealtime() - openedAtMs < 250L) return
+        onFinish()
     }
 
+    BackHandler {
+        safeFinish()
+    }
+
+    LaunchedEffect(stepIndex) {
+        if (currentTab != step.tab) {
+            onSwitchTab(step.tab)
+        }
+    }
+
+    // Consume all background touches across the ENTIRE screen BEFORE safe-area padding
     Box(
         modifier = Modifier
             .fillMaxSize()
+            .zIndex(100f)
             .background(Color(0xB80B0D11))
-            .statusBarsPadding()
-            .navigationBarsPadding()
-            .displayCutoutPadding()
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
                 onClick = {}
             )
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .displayCutoutPadding()
     ) {
-        // Directional beacons highlighting the real interactive controls on the active tab
         when (step.anchor) {
             GuideAnchor.TOP_RIGHT_CONFIG -> {
                 BeaconRing(modifier = Modifier.align(Alignment.TopEnd).padding(top = 8.dp, end = 20.dp))
@@ -138,7 +156,6 @@ fun OnboardingOverlay(
             }
         }
 
-        // Minimalist Workflow Guide Card
         Surface(
             color = Color(0xFF14171E),
             shape = RoundedCornerShape(10.dp),
@@ -168,7 +185,7 @@ fun OnboardingOverlay(
                         color = Color(0xFF9AA1AE),
                         modifier = Modifier
                             .clip(RoundedCornerShape(4.dp))
-                            .clickable { onFinish() }
+                            .clickable { safeFinish() }
                             .padding(horizontal = 6.dp, vertical = 2.dp)
                     )
                 }
@@ -242,7 +259,7 @@ fun OnboardingOverlay(
                             if (stepIndex < workflowSteps.lastIndex) {
                                 stepIndex += 1
                             } else {
-                                onFinish()
+                                safeFinish()
                             }
                         },
                         shape = RoundedCornerShape(6.dp),

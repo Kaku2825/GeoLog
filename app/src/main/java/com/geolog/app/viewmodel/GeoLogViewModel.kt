@@ -72,6 +72,11 @@ class GeoLogViewModel(application: Application) : AndroidViewModel(application) 
     private val _showOnboarding = MutableStateFlow(!prefs.getBoolean("onboarding_v5_done", false))
     val showOnboarding: StateFlow<Boolean> = _showOnboarding.asStateFlow()
 
+    private val _onboardingSession = MutableStateFlow(0)
+    val onboardingSession: StateFlow<Int> = _onboardingSession.asStateFlow()
+
+    private var onboardingReturnTab: AppTab = AppTab.CAPTURE
+
     private val _toastMessage = MutableStateFlow<String?>(null)
     val toastMessage: StateFlow<String?> = _toastMessage.asStateFlow()
 
@@ -176,12 +181,14 @@ class GeoLogViewModel(application: Application) : AndroidViewModel(application) 
 
     fun finishOnboarding() {
         _showOnboarding.value = false
-        _activeTab.value = AppTab.CAPTURE
+        _activeTab.value = onboardingReturnTab
         prefs.edit().putBoolean("onboarding_v5_done", true).apply()
     }
 
     fun openOnboarding() {
         _drawerOpen.value = false
+        onboardingReturnTab = _activeTab.value
+        _onboardingSession.value += 1
         _showOnboarding.value = true
     }
 

@@ -32,7 +32,6 @@ import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -43,6 +42,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -69,6 +69,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.geolog.app.data.AppTab
@@ -95,8 +96,8 @@ fun ConfigScreen(vm: GeoLogViewModel) {
     val activeProject = projects.find { it.id == activeProjectId }
     val fields = remember(activeProject) { vm.decodeFields(activeProject) }
 
-    var showNewProjectDialog by remember { mutableStateOf(false) }
-    var showSaveTemplateDialog by remember { mutableStateOf(false) }
+    var showNewProjectSheet by remember { mutableStateOf(false) }
+    var showSaveTemplateSheet by remember { mutableStateOf(false) }
     var showFieldEditor by remember { mutableStateOf(false) }
     var editingField by remember { mutableStateOf<FieldDefinition?>(null) }
     var newStaffText by remember { mutableStateOf("") }
@@ -128,7 +129,7 @@ fun ConfigScreen(vm: GeoLogViewModel) {
                     TextButton(onClick = { vm.openOnboarding() }) {
                         Text("功能指引", color = GeoColors.InkMuted, fontSize = 13.sp)
                     }
-                    TextButton(onClick = { showNewProjectDialog = true }) {
+                    TextButton(onClick = { showNewProjectSheet = true }) {
                         Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp), tint = GeoColors.Accent)
                         Text("新建项目", color = GeoColors.Accent, fontSize = 13.sp)
                     }
@@ -197,6 +198,8 @@ fun ConfigScreen(vm: GeoLogViewModel) {
                             onValueChange = { renameDraft = it },
                             label = { Text("修改项目名称", fontSize = 11.sp) },
                             singleLine = true,
+                            shape = RoundedCornerShape(6.dp),
+                            colors = configInputColors(),
                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                             keyboardActions = KeyboardActions(
                                 onDone = {
@@ -333,6 +336,8 @@ fun ConfigScreen(vm: GeoLogViewModel) {
                             onValueChange = { newStaffText = it },
                             placeholder = { Text("添加人员", fontSize = 12.sp) },
                             singleLine = true,
+                            shape = RoundedCornerShape(6.dp),
+                            colors = configInputColors(),
                             modifier = Modifier.weight(1f)
                         )
                         Button(
@@ -363,15 +368,25 @@ fun ConfigScreen(vm: GeoLogViewModel) {
                 }
             }
 
-            // 5. Bottom Project Actions (Save as Template matches Delete Project style)
+            // 5. Bottom Project Actions (Underlined text links, consistent styling)
             if (activeProject != null) {
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    TextButton(onClick = { showSaveTemplateDialog = true }) {
-                        Text("将当前项目「${activeProject.name}」保存到模板", color = GeoColors.Ink, fontSize = 12.sp)
+                    TextButton(onClick = { showSaveTemplateSheet = true }) {
+                        Text(
+                            text = "将当前项目「${activeProject.name}」保存到模板",
+                            color = GeoColors.Ink,
+                            fontSize = 12.sp,
+                            textDecoration = TextDecoration.Underline
+                        )
                     }
                     if (projects.size > 1) {
                         TextButton(onClick = { vm.deleteProject(activeProject) }) {
-                            Text("删除当前项目「${activeProject.name}」", color = GeoColors.Accent, fontSize = 12.sp)
+                            Text(
+                                text = "删除当前项目「${activeProject.name}」",
+                                color = GeoColors.Accent,
+                                fontSize = 12.sp,
+                                textDecoration = TextDecoration.Underline
+                            )
                         }
                     }
                 }
@@ -381,106 +396,165 @@ fun ConfigScreen(vm: GeoLogViewModel) {
         }
     }
 
-    if (showSaveTemplateDialog && activeProject != null) {
+    // Unified ModalBottomSheet: Save Project as Template (matches FieldEditorSheet & BatchEditSheet style)
+    if (showSaveTemplateSheet && activeProject != null) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         var templateName by remember(activeProject) { mutableStateOf("${activeProject.name} 模板") }
-        AlertDialog(
-            onDismissRequest = { showSaveTemplateDialog = false },
-            title = { Text("保存为模板", fontSize = 16.sp, fontWeight = FontWeight.Bold) },
-            text = {
+
+        ModalBottomSheet(
+            onDismissRequest = { showSaveTemplateSheet = false },
+            sheetState = sheetState,
+            containerColor = GeoColors.Surface
+        ) {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .imePadding()
+                    .padding(horizontal = 16.dp, vertical = 6.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    Text("保存为模板", fontSize = 17.sp, fontWeight = FontWeight.Bold, color = GeoColors.Ink)
+                    Spacer(Modifier.weight(1f))
+                    Button(
+                        onClick = {
+                            vm.saveProjectAsTemplate(activeProject, templateName)
+                            showSaveTemplateSheet = false
+                        },
+                        shape = RoundedCornerShape(6.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = GeoColors.Accent)
+                    ) { Text("保存", fontSize = 13.sp) }
+                }
+                HorizontalDivider(color = GeoColors.Border)
                 OutlinedTextField(
                     value = templateName,
                     onValueChange = { templateName = it },
                     label = { Text("模板名称") },
-                    singleLine = true
+                    singleLine = true,
+                    shape = RoundedCornerShape(6.dp),
+                    colors = configInputColors(),
+                    modifier = Modifier.fillMaxWidth()
                 )
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    vm.saveProjectAsTemplate(activeProject, templateName)
-                    showSaveTemplateDialog = false
-                }) { Text("保存", color = GeoColors.Accent) }
-            },
-            dismissButton = {
-                TextButton(onClick = { showSaveTemplateDialog = false }) { Text("取消") }
+                Text(
+                    text = "将保存当前项目的 ${fields.size} 个字段配置与默认值规则。",
+                    fontSize = 12.sp,
+                    color = GeoColors.InkMuted
+                )
+                Spacer(Modifier.height(24.dp))
             }
-        )
+        }
     }
 
-    if (showNewProjectDialog) {
+    // Unified ModalBottomSheet: New Project (matches FieldEditorSheet & BatchEditSheet style)
+    if (showNewProjectSheet) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         var name by remember { mutableStateOf("") }
         var builtinIdx by remember { mutableIntStateOf(0) }
         var selectedCustomTemplate by remember { mutableStateOf<SavedTemplate?>(null) }
         val builtinTemplates = listOf("通用现场拍摄", "设施与环境巡检", "自然与生态观测", "空白自定义")
 
-        AlertDialog(
-            onDismissRequest = { showNewProjectDialog = false },
-            title = { Text("新建项目", fontSize = 16.sp, fontWeight = FontWeight.Bold) },
-            text = {
-                Column(
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.verticalScroll(rememberScrollState())
+        ModalBottomSheet(
+            onDismissRequest = { showNewProjectSheet = false },
+            sheetState = sheetState,
+            containerColor = GeoColors.Surface
+        ) {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .imePadding()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 6.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    Text("新建项目", fontSize = 17.sp, fontWeight = FontWeight.Bold, color = GeoColors.Ink)
+                    Spacer(Modifier.weight(1f))
+                    Button(
+                        onClick = {
+                            val custom = selectedCustomTemplate
+                            if (custom != null) {
+                                vm.createProjectFromSavedTemplate(name, custom)
+                            } else {
+                                vm.createProject(name, builtinIdx)
+                            }
+                            showNewProjectSheet = false
+                        },
+                        shape = RoundedCornerShape(6.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = GeoColors.Accent)
+                    ) { Text("创建", fontSize = 13.sp) }
+                }
+
+                HorizontalDivider(color = GeoColors.Border)
+
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text("项目名称") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(6.dp),
+                    colors = configInputColors(),
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                SectionTitle("内置模板")
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    OutlinedTextField(
-                        value = name,
-                        onValueChange = { name = it },
-                        label = { Text("项目名称") },
-                        singleLine = true
-                    )
-                    Text("内置模板", fontSize = 12.sp, color = GeoColors.InkMuted)
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        builtinTemplates.forEachIndexed { i, t ->
+                    builtinTemplates.forEachIndexed { i, t ->
+                        val selected = selectedCustomTemplate == null && builtinIdx == i
+                        FilterChip(
+                            selected = selected,
+                            onClick = {
+                                selectedCustomTemplate = null
+                                builtinIdx = i
+                            },
+                            label = { Text(t, fontSize = 12.sp) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = GeoColors.Ink,
+                                selectedLabelColor = Color.White
+                            )
+                        )
+                    }
+                }
+
+                if (savedTemplates.isNotEmpty()) {
+                    SectionTitle("已保存模板")
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        savedTemplates.forEach { tpl ->
+                            val isChosen = selectedCustomTemplate?.id == tpl.id
                             FilterChip(
-                                selected = selectedCustomTemplate == null && builtinIdx == i,
-                                onClick = {
-                                    selectedCustomTemplate = null
-                                    builtinIdx = i
+                                selected = isChosen,
+                                onClick = { selectedCustomTemplate = tpl },
+                                label = { Text(tpl.name, fontSize = 12.sp) },
+                                trailingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Default.Close,
+                                        contentDescription = "删除模板",
+                                        modifier = Modifier
+                                            .size(14.dp)
+                                            .clickable {
+                                                if (isChosen) selectedCustomTemplate = null
+                                                vm.deleteSavedTemplate(tpl.id)
+                                            }
+                                    )
                                 },
-                                label = { Text(t, fontSize = 12.sp) }
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = GeoColors.Ink,
+                                    selectedLabelColor = Color.White,
+                                    selectedTrailingIconColor = Color.White.copy(alpha = 0.85f)
+                                )
                             )
                         }
                     }
-                    if (savedTemplates.isNotEmpty()) {
-                        Text("已保存模板", fontSize = 12.sp, color = GeoColors.InkMuted)
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            savedTemplates.forEach { tpl ->
-                                val isChosen = selectedCustomTemplate?.id == tpl.id
-                                FilterChip(
-                                    selected = isChosen,
-                                    onClick = { selectedCustomTemplate = tpl },
-                                    label = { Text(tpl.name, fontSize = 12.sp) },
-                                    trailingIcon = {
-                                        Icon(
-                                            imageVector = Icons.Default.Close,
-                                            contentDescription = "删除模板",
-                                            modifier = Modifier
-                                                .size(14.dp)
-                                                .clickable {
-                                                    if (isChosen) selectedCustomTemplate = null
-                                                    vm.deleteSavedTemplate(tpl.id)
-                                                }
-                                        )
-                                    }
-                                )
-                            }
-                        }
-                    }
                 }
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    val custom = selectedCustomTemplate
-                    if (custom != null) {
-                        vm.createProjectFromSavedTemplate(name, custom)
-                    } else {
-                        vm.createProject(name, builtinIdx)
-                    }
-                    showNewProjectDialog = false
-                }) { Text("创建", color = GeoColors.Accent) }
-            },
-            dismissButton = {
-                TextButton(onClick = { showNewProjectDialog = false }) { Text("取消") }
+
+                Spacer(Modifier.height(28.dp))
             }
-        )
+        }
     }
 
     if (showFieldEditor && activeProject != null) {
@@ -507,6 +581,14 @@ fun ConfigScreen(vm: GeoLogViewModel) {
         )
     }
 }
+
+@Composable
+private fun configInputColors() = OutlinedTextFieldDefaults.colors(
+    focusedBorderColor = GeoColors.Ink,
+    unfocusedBorderColor = GeoColors.Border,
+    focusedContainerColor = Color.White,
+    unfocusedContainerColor = Color.White
+)
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable

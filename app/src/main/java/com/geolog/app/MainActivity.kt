@@ -17,6 +17,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -47,9 +48,12 @@ class MainActivity : ComponentActivity() {
             GeoLogTheme {
                 val vm: GeoLogViewModel = viewModel()
                 val activeTab by vm.activeTab.collectAsState()
+                val drawerOpen by vm.drawerOpen.collectAsState()
                 val toastMessage by vm.toastMessage.collectAsState()
                 val showOnboarding by vm.showOnboarding.collectAsState()
+                val onboardingSession by vm.onboardingSession.collectAsState()
 
+                var isForeground by remember { mutableStateOf(true) }
                 var hasCamera by remember {
                     mutableStateOf(
                         ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
@@ -67,7 +71,6 @@ class MainActivity : ComponentActivity() {
                     hasCamera = res[Manifest.permission.CAMERA] == true || hasCamera
                     hasLocation = res[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
                         res[Manifest.permission.ACCESS_COARSE_LOCATION] == true || hasLocation
-                    vm.telemetryManager.startLocation(hasLocation)
                 }
 
                 LaunchedEffect(Unit) {
@@ -79,17 +82,18 @@ class MainActivity : ComponentActivity() {
                                 Manifest.permission.ACCESS_COARSE_LOCATION
                             )
                         )
-                    } else {
-                        vm.telemetryManager.startLocation(true)
                     }
                 }
 
-                // Pause GPS & sensors whenever app leaves foreground to stop background heating
-                DisposableEffect(this, hasLocation) {
+                // Track foreground lifecycle to immediately stop GPS & sensors on background
+                DisposableEffect(this) {
                     val observer = LifecycleEventObserver { _, event ->
                         when (event) {
-                            Lifecycle.Event.ON_START -> vm.telemetryManager.startLocation(hasLocation)
-                            Lifecycle.Event.ON_STOP -> vm.telemetryManager.stopAll()
+                            Lifecycle.Event.ON_START -> isForeground = true
+                            Lifecycle.Event.ON_STOP -> {
+                                isForeground = false
+                                vm.telemetryManager.stopAll()
+                            }
                             else -> {}
                         }
                     }
@@ -100,12 +104,24 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                // Match system status bar icon contrast with current screen surface
-                LaunchedEffect(activeTab, showOnboarding) {
-                    val controller = WindowCompat.getInsetsController(window, window.decorView)
-                    val lightTopBar = !showOnboarding && activeTab != AppTab.CAPTURE
-                    controller.isAppearanceLightStatusBars = lightTopBar
-                    controller.isAppearanceLightNavigationBars = lightTopBar
+                // Only run GPS radio when actively on Capture tab in foreground (stops heat on Records/Config)
+                LaunchedEffect(isForeground, hasLocation, activeTab, showOnboarding) {
+                    if (isForeground && hasLocation && activeTab == AppTab.CAPTURE && !showOnboarding) {
+                        vm.telemetryManager.startLocation(true)
+                    } else {
+                        vm.telemetryManager.stopLocation()
+                    }
+                }
+
+                // Match status bar and navigation bar icon contrast with active screen & full-bleed drawer
+                LaunchedEffect(activeTab, showOnboarding, drawerOpen) {
+                    runCatching {
+                        val controller = WindowCompat.getInsetsController(window, window.decorView)
+                        val lightStatusBar = !showOnboarding && (activeTab != AppTab.CAPTURE || drawerOpen)
+                        val lightNavBar = !showOnboarding && activeTab != AppTab.CAPTURE
+                        controller.isAppearanceLightStatusBars = lightStatusBar
+                        controller.isAppearanceLightNavigationBars = lightNavBar
+                    }
                 }
 
                 LaunchedEffect(toastMessage) {
@@ -136,10 +152,13 @@ class MainActivity : ComponentActivity() {
                     }
 
                     if (showOnboarding) {
-                        OnboardingOverlay(
-                            onSwitchTab = { vm.setTab(it) },
-                            onFinish = { vm.finishOnboarding() }
-                        )
+                        key(onboardingSession) {
+                            OnboardingOverlay(
+                                currentTab = activeTab,
+                                onSwitchTab = { vm.setTab(it) },
+                                onFinish = { vm.finishOnboarding() }
+                            )
+                        }
                     }
                 }
             }

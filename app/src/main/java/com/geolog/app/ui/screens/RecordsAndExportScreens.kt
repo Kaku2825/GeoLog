@@ -32,7 +32,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CameraAlt
-import androidx.compose.material.icons.filled.Checklist
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
@@ -183,6 +184,7 @@ fun RecordsScreen(vm: GeoLogViewModel) {
         if (uri != null && rec != null) vm.attachPhotoToRecord(rec, uri)
     }
 
+    val haptic = LocalHapticFeedback.current
     val timeFmt = remember { SimpleDateFormat("MM-dd HH:mm", Locale.US) }
 
     Scaffold(
@@ -232,14 +234,6 @@ fun RecordsScreen(vm: GeoLogViewModel) {
                                 text = "${records.size} 条",
                                 style = MonoStyle.copy(fontSize = 11.sp, color = GeoColors.InkMuted)
                             )
-                        }
-                        if (records.isNotEmpty()) {
-                            IconButton(onClick = {
-                                selectionMode = true
-                                selectedIds = emptySet()
-                            }) {
-                                Icon(Icons.Default.Checklist, contentDescription = "批量选择", tint = GeoColors.Ink)
-                            }
                         }
                         OutlinedButton(
                             onClick = { vm.createRecordWithoutPhoto() },
@@ -319,7 +313,7 @@ fun RecordsScreen(vm: GeoLogViewModel) {
                 modifier = Modifier.fillMaxSize().padding(padding).padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                items(records, key = { it.id }) { rec ->
+                items(records, key = { it.id }, contentType = { "record_card" }) { rec ->
                     val isSelected = rec.id in selectedIds
                     val vals = remember(rec.valuesJson) { vm.decodeValues(rec) }
                     val summary = fields.filter { it.showOnCard }
@@ -342,6 +336,7 @@ fun RecordsScreen(vm: GeoLogViewModel) {
                                     }
                                 },
                                 onLongClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                     if (!selectionMode) selectionMode = true
                                     selectedIds = selectedIds + rec.id
                                 }
@@ -482,6 +477,8 @@ fun RecordsScreen(vm: GeoLogViewModel) {
     if (showBatchDeleteConfirm) {
         AlertDialog(
             onDismissRequest = { showBatchDeleteConfirm = false },
+            containerColor = GeoColors.Surface,
+            shape = RoundedCornerShape(10.dp),
             title = { Text("批量删除记录", fontSize = 16.sp, fontWeight = FontWeight.SemiBold) },
             text = { Text("确定删除已选中的 ${selectedRecords.size} 条记录及其照片吗？此操作不可撤销。", fontSize = 13.sp) },
             confirmButton = {

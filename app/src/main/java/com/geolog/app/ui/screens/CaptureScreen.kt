@@ -1,7 +1,9 @@
 package com.geolog.app.ui.screens
 
 import android.annotation.SuppressLint
+import android.content.Context
 import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CaptureRequest
 import android.location.Location
 import android.net.Uri
@@ -13,6 +15,7 @@ import android.view.MotionEvent
 import android.view.OrientationEventListener
 import android.view.ScaleGestureDetector
 import android.view.Surface as AndroidSurface
+import android.view.TextureView
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -158,6 +161,7 @@ import com.geolog.app.data.RecordEntity
 import com.geolog.app.ui.components.DynamicFieldInput
 import com.geolog.app.ui.theme.GeoColors
 import com.geolog.app.ui.theme.MonoStyle
+import com.geolog.app.util.UltraWideCamera2Host
 import com.geolog.app.viewmodel.GeoLogViewModel
 import kotlinx.coroutines.delay
 import java.io.File
@@ -166,6 +170,7 @@ import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.atan
 import kotlin.math.exp
+import kotlin.math.hypot
 import kotlin.math.ln
 import kotlin.math.roundToInt
 import kotlin.math.tan
@@ -175,11 +180,21 @@ private enum class CapturePopup { NONE, TOOLS, PROJECT_SWITCHER, MANUAL_GPS }
 private val IconShadowColor = Color(0x8A000000)
 private val HudTextShadow = Shadow(color = Color(0xCC000000), offset = Offset(0f, 1.5f), blurRadius = 4f)
 
+private data class ExposedBackLens(
+    val id: String,
+    val label: String,
+    val estRatio: Float
+)
+
 private data class BackCameraTopology(
     val primaryCameraId: String? = null,
     val fallbackWideCameraId: String? = null,
+    val hiddenCamera2WideId: String? = null,
+    val hiddenWideLogicalParentId: String? = null,
+    val fallbackWideFocalMm: Float? = null,
     val fallbackWideRatio: Float = 0.6f,
-    val detectedBackLensCount: Int = 1
+    val exposedBackLenses: List<ExposedBackLens> = emptyList(),
+    val diagnosticSummary: String = ""
 )
 
 // Isolated zoom state holder so stepless pinch & decimal stepped slider NEVER recompose CaptureScreen
@@ -190,25 +205,45 @@ private class ZoomUiState {
     var mainMaxZoom by mutableFloatStateOf(4.0f)
     var primaryBackCameraId by mutableStateOf<String?>(null)
     var fallbackWideCameraId by mutableStateOf<String?>(null)
+    var hiddenCamera2WideId by mutableStateOf<String?>(null)
+    var hiddenWideLogicalParentId by mutableStateOf<String?>(null)
+    var fallbackWideFocalMm by mutableStateOf<Float?>(null)
     var fallbackWideRatio by mutableFloatStateOf(0.6f)
     var usingFallbackWide by mutableStateOf(false)
-    var detectedBackLensCount by mutableIntStateOf(1)
+    var usingCamera2Wide by mutableStateOf(false)
+    var hiddenWideBlocked by mutableStateOf(false)
+    var usingWideFocalOverride by mutableStateOf(false)
+    var manualBackCameraId by mutableStateOf<String?>(null)
+    var exposedBackLenses by mutableStateOf<List<ExposedBackLens>>(emptyList())
+    var lensDiagnostic by mutableStateOf("")
     var pendingTargetZoomAfterBind by mutableFloatStateOf(1.0f)
 
+    val supportsFallbackWide: Boolean
+        get() = mainMinZoom >= 0.95f && manualBackCameraId == null && (
+            fallbackWideCameraId != null ||
+                (hiddenCamera2WideId != null && !hiddenWideBlocked) ||
+                fallbackWideFocalMm != null
+            )
+
     val effectiveMinZoom: Float
-        get() = if (fallbackWideCameraId != null && mainMinZoom >= 0.95f) {
-            fallbackWideRatio
-        } else {
-            mainMinZoom
-        }
+        get() = if (supportsFallbackWide) fallbackWideRatio else mainMinZoom
 
     val effectiveMaxZoom: Float
         get() = mainMaxZoom.coerceAtLeast(1.0f)
 
     fun resetForLensSwitch() {
         usingFallbackWide = false
+        usingCamera2Wide = false
+        usingWideFocalOverride = false
+        hiddenWideBlocked = false
+        manualBackCameraId = null
         primaryBackCameraId = null
         fallbackWideCameraId = null
+        hiddenCamera2WideId = null
+        hiddenWideLogicalParentId = null
+        fallbackWideFocalMm = null
+        exposedBackLenses = emptyList()
+        lensDiagnostic = ""
         mainMinZoom = 1.0f
         mainMaxZoom = 4.0f
         effectiveZoom = 1.0f
@@ -252,6 +287,7 @@ fun CaptureScreen(
     var lensFacing by remember { mutableIntStateOf(CameraSelector.LENS_FACING_BACK) }
     var imageCapture by remember { mutableStateOf<ImageCapture?>(null) }
     val boundCameraRef = remember { mutableStateOf<Camera?>(null) }
+    val camera2WideHostRef = remember { mutableStateOf<UltraWideCamera2Host?>(null) }
     val zoomUi = remember { ZoomUiState() }
     var activePopup by remember { mutableStateOf(CapturePopup.NONE) }
     var focusTapOffset by remember { mutableStateOf<Offset?>(null) }
@@ -373,7 +409,32 @@ fun CaptureScreen(
         Column(modifier = Modifier.fillMaxSize()) {
             // FULL-BLEED VIEWFINDER
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                if (shouldRunCamera) {
+                val useCamera2Wide = shouldRunCamera &&
+                    lensFacing == CameraSelector.LENS_FACING_BACK &&
+                    zoomUi.usingCamera2Wide &&
+                    zoomUi.hiddenCamera2WideId != null &&
+                    !zoomUi.hiddenWideBlocked
+
+                if (useCamera2Wide) {
+                    UltraWideCamera2Surface(
+                        wideCameraId = zoomUi.hiddenCamera2WideId!!,
+                        logicalParentId = zoomUi.hiddenWideLogicalParentId,
+                        zoomUi = zoomUi,
+                        hostRef = camera2WideHostRef,
+                        onFocusTap = { offset ->
+                            activePopup = CapturePopup.NONE
+                            focusTapOffset = offset
+                        },
+                        onUserInteraction = { lastActivityTick = System.currentTimeMillis() },
+                        onBlocked = { reason ->
+                            zoomUi.hiddenWideBlocked = true
+                            zoomUi.usingCamera2Wide = false
+                            zoomUi.effectiveZoom = 1.0f
+                            zoomUi.lensDiagnostic = "系统禁用超广角"
+                            vm.notify("系统限制第三方调用超广角($reason)")
+                        }
+                    )
+                } else if (shouldRunCamera) {
                     CameraPreviewSurface(
                         lensFacing = lensFacing,
                         targetRotation = captureTargetRotation,
@@ -613,12 +674,13 @@ fun CaptureScreen(
                     when (activePopup) {
                         CapturePopup.TOOLS -> DarkFloatingPanel(
                             title = "相机辅助工具",
-                            subtitle = String.format(
-                                Locale.US,
-                                "%.1f×~%.0f×",
-                                zoomUi.effectiveMinZoom,
-                                zoomUi.effectiveMaxZoom
-                            ),
+                            subtitle = buildString {
+                                append(String.format(Locale.US, "%.1f×~%.0f×", zoomUi.effectiveMinZoom, zoomUi.effectiveMaxZoom))
+                                if (zoomUi.lensDiagnostic.isNotBlank()) {
+                                    append(" · ")
+                                    append(zoomUi.lensDiagnostic)
+                                }
+                            },
                             onClose = { activePopup = CapturePopup.NONE }
                         ) {
                             Row(
@@ -680,6 +742,51 @@ fun CaptureScreen(
                             }
 
                             HorizontalDivider(color = Color.White.copy(alpha = 0.1f))
+
+                            if (lensFacing == CameraSelector.LENS_FACING_BACK && zoomUi.exposedBackLenses.size >= 2) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text("镜头", color = Color(0xFF9AA1AE), fontSize = 11.sp)
+                                    zoomUi.exposedBackLenses.forEach { lens ->
+                                        val isCurrent = when {
+                                            zoomUi.manualBackCameraId != null -> zoomUi.manualBackCameraId == lens.id
+                                            zoomUi.usingFallbackWide -> zoomUi.fallbackWideCameraId == lens.id
+                                            else -> zoomUi.primaryBackCameraId == lens.id
+                                        }
+                                        Surface(
+                                            color = if (isCurrent) GeoColors.Accent else Color(0x26FFFFFF),
+                                            shape = RoundedCornerShape(6.dp),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .clickable {
+                                                    lastActivityTick = System.currentTimeMillis()
+                                                    zoomUi.usingFallbackWide = false
+                                                    zoomUi.usingCamera2Wide = false
+                                                    zoomUi.usingWideFocalOverride = false
+                                                    zoomUi.pendingTargetZoomAfterBind = 1.0f
+                                                    zoomUi.manualBackCameraId =
+                                                        if (lens.id == zoomUi.primaryBackCameraId) null else lens.id
+                                                }
+                                        ) {
+                                            Box(
+                                                contentAlignment = Alignment.Center,
+                                                modifier = Modifier.padding(vertical = 5.dp)
+                                            ) {
+                                                Text(
+                                                    text = lens.label,
+                                                    color = Color.White,
+                                                    fontSize = 11.sp,
+                                                    fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
+                                                    maxLines = 1
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
 
                             // Photo Quality Switcher (经济 / 标准 / 高清 / 原画)
                             Row(
@@ -785,6 +892,7 @@ fun CaptureScreen(
                     ZoomControlOverlay(
                         zoomUi = zoomUi,
                         boundCameraRef = boundCameraRef,
+                        camera2WideHostRef = camera2WideHostRef,
                         rotState = rotState,
                         onUserInteraction = { lastActivityTick = System.currentTimeMillis() },
                         modifier = Modifier
@@ -881,6 +989,28 @@ fun CaptureScreen(
                                     cameraSleeping = false
                                     return@clickable
                                 }
+                                val tempFile = File(context.cacheDir, "cap_${System.currentTimeMillis()}.jpg")
+                                val liveLoc = vm.telemetry.value.let { t ->
+                                    if (t.latitude != null && t.longitude != null) {
+                                        Location("geolog").apply {
+                                            latitude = t.latitude
+                                            longitude = t.longitude
+                                            t.accuracy?.let { accuracy = it }
+                                        }
+                                    } else null
+                                }
+                                val wideHost = camera2WideHostRef.value
+                                if (zoomUi.usingCamera2Wide && wideHost != null) {
+                                    wideHost.takePicture(
+                                        outputFile = tempFile,
+                                        targetRotation = captureTargetRotation,
+                                        flashMode = flashMode,
+                                        location = liveLoc,
+                                        onSuccess = { vm.createRecordFromCapturedFile(tempFile) },
+                                        onFail = { err -> vm.notify("超广角拍摄失败: $err") }
+                                    )
+                                    return@clickable
+                                }
                                 val capture = imageCapture
                                 if (capture == null) {
                                     vm.notify("相机尚未就绪")
@@ -888,16 +1018,8 @@ fun CaptureScreen(
                                 }
                                 capture.targetRotation = captureTargetRotation
                                 capture.flashMode = flashMode
-                                val tempFile = File(context.cacheDir, "cap_${System.currentTimeMillis()}.jpg")
                                 val metadata = ImageCapture.Metadata().apply {
-                                    val t = vm.telemetry.value
-                                    if (t.latitude != null && t.longitude != null) {
-                                        location = Location("geolog").apply {
-                                            latitude = t.latitude
-                                            longitude = t.longitude
-                                            t.accuracy?.let { accuracy = it }
-                                        }
-                                    }
+                                    if (liveLoc != null) location = liveLoc
                                 }
                                 val outOpts = ImageCapture.OutputFileOptions.Builder(tempFile)
                                     .setMetadata(metadata)
@@ -987,6 +1109,7 @@ fun CaptureScreen(
 private fun ZoomControlOverlay(
     zoomUi: ZoomUiState,
     boundCameraRef: MutableState<Camera?>,
+    camera2WideHostRef: MutableState<UltraWideCamera2Host?>,
     rotState: State<Float>,
     onUserInteraction: () -> Unit,
     modifier: Modifier = Modifier
@@ -1021,11 +1144,9 @@ private fun ZoomControlOverlay(
 
     fun applyTargetZoom(targetEffective: Float) {
         onUserInteraction()
-        val needsFallbackWide = zoomUi.fallbackWideCameraId != null &&
-            zoomUi.mainMinZoom >= 0.95f &&
-            targetEffective < 0.98f
+        val wantsWide = zoomUi.supportsFallbackWide && targetEffective < 0.98f
 
-        if (needsFallbackWide) {
+        if (wantsWide && zoomUi.fallbackWideCameraId != null) {
             val wideHwZoom = (targetEffective / zoomUi.fallbackWideRatio).coerceAtLeast(1.0f)
             if (!zoomUi.usingFallbackWide) {
                 zoomUi.pendingTargetZoomAfterBind = wideHwZoom
@@ -1034,12 +1155,32 @@ private fun ZoomControlOverlay(
             } else {
                 boundCameraRef.value?.cameraControl?.setZoomRatio(wideHwZoom)
             }
+        } else if (wantsWide && zoomUi.hiddenCamera2WideId != null && !zoomUi.hiddenWideBlocked) {
+            val wideHwZoom = (targetEffective / zoomUi.fallbackWideRatio).coerceAtLeast(1.0f)
+            zoomUi.effectiveZoom = targetEffective
+            if (!zoomUi.usingCamera2Wide) {
+                zoomUi.pendingTargetZoomAfterBind = wideHwZoom
+                zoomUi.usingCamera2Wide = true
+            } else {
+                camera2WideHostRef.value?.setHwZoomRatio(wideHwZoom)
+            }
+        } else if (wantsWide && zoomUi.fallbackWideFocalMm != null) {
+            val wideHwZoom = (targetEffective / zoomUi.fallbackWideRatio).coerceAtLeast(1.0f)
+            if (!zoomUi.usingWideFocalOverride) {
+                zoomUi.pendingTargetZoomAfterBind = wideHwZoom
+                zoomUi.effectiveZoom = targetEffective
+                zoomUi.usingWideFocalOverride = true
+            } else {
+                boundCameraRef.value?.cameraControl?.setZoomRatio(wideHwZoom)
+            }
         } else {
             val clamped = targetEffective.coerceIn(zoomUi.mainMinZoom, zoomUi.mainMaxZoom)
-            if (zoomUi.usingFallbackWide) {
+            if (zoomUi.usingFallbackWide || zoomUi.usingCamera2Wide || zoomUi.usingWideFocalOverride) {
                 zoomUi.pendingTargetZoomAfterBind = clamped
                 zoomUi.effectiveZoom = clamped
                 zoomUi.usingFallbackWide = false
+                zoomUi.usingCamera2Wide = false
+                zoomUi.usingWideFocalOverride = false
             } else {
                 boundCameraRef.value?.cameraControl?.setZoomRatio(clamped)
             }
@@ -1092,14 +1233,14 @@ private fun ZoomControlOverlay(
         }
 
         if (maxZ > minZ + 0.05f) {
-            // Pure Flat Slider: 1 White Horizontal Track + 1 Vermilion Red Bar Thumb
+            // Compact Pure Flat Slider: 1 Short White Horizontal Rail + 1 Perpendicular Red Vertical Bar Thumb
             Box(
                 modifier = Modifier
-                    .width(228.dp)
-                    .height(28.dp)
+                    .width(144.dp)
+                    .height(30.dp)
                     .pointerInput(minZ, maxZ) {
                         detectTapGestures { pos ->
-                            val pad = 12.dp.toPx()
+                            val pad = 10.dp.toPx()
                             val usable = (size.width - pad * 2f).coerceAtLeast(1f)
                             val f = ((pos.x - pad) / usable).coerceIn(0f, 1f)
                             val target = fractionToSteppedZoom(f)
@@ -1116,7 +1257,7 @@ private fun ZoomControlOverlay(
                             onDragCancel = { lastSliderZoom = -1f },
                             onHorizontalDrag = { change, _ ->
                                 change.consume()
-                                val pad = 12.dp.toPx()
+                                val pad = 10.dp.toPx()
                                 val usable = (size.width - pad * 2f).coerceAtLeast(1f)
                                 val f = ((change.position.x - pad) / usable).coerceIn(0f, 1f)
                                 val target = fractionToSteppedZoom(f)
@@ -1132,45 +1273,45 @@ private fun ZoomControlOverlay(
                     }
             ) {
                 Canvas(modifier = Modifier.fillMaxSize()) {
-                    val pad = 12.dp.toPx()
+                    val pad = 10.dp.toPx()
                     val left = pad
                     val right = size.width - pad
                     val usable = (right - left).coerceAtLeast(1f)
                     val cy = size.height / 2f
 
-                    // Subtle dark shadow behind white rail for bright outdoor legibility
+                    // Subtle dark shadow behind white rail for bright outdoor contrast
                     drawLine(
                         color = Color(0x66000000),
                         start = Offset(left, cy + 0.8.dp.toPx()),
                         end = Offset(right, cy + 0.8.dp.toPx()),
-                        strokeWidth = 2.6.dp.toPx(),
+                        strokeWidth = 2.4.dp.toPx(),
                         cap = StrokeCap.Square
                     )
-                    // Single crisp flat white rail
+                    // Compact crisp flat white horizontal rail (124dp)
                     drawLine(
                         color = Color.White.copy(alpha = 0.88f),
                         start = Offset(left, cy),
                         end = Offset(right, cy),
-                        strokeWidth = 1.8.dp.toPx(),
+                        strokeWidth = 1.6.dp.toPx(),
                         cap = StrokeCap.Square
                     )
 
-                    // Single flat vermilion red bar thumb
-                    val barW = 20.dp.toPx()
-                    val barH = 5.dp.toPx()
+                    // Perpendicular flat vermilion red vertical bar thumb (90° to white rail)
+                    val barW = 3.dp.toPx()
+                    val barH = 16.dp.toPx()
                     val cx = left + thumbFraction * usable
                     val rx = (cx - barW / 2f).coerceIn(left - barW / 2f, right - barW / 2f)
                     val ry = cy - barH / 2f
                     val radius = CornerRadius(1.dp.toPx(), 1.dp.toPx())
 
-                    // Subtle shadow beneath red bar
+                    // Subtle shadow behind vertical red bar
                     drawRoundRect(
                         color = Color(0x88000000),
-                        topLeft = Offset(rx, ry + 1.dp.toPx()),
+                        topLeft = Offset(rx + 0.8.dp.toPx(), ry + 0.8.dp.toPx()),
                         size = androidx.compose.ui.geometry.Size(barW, barH),
                         cornerRadius = radius
                     )
-                    // Flat vermilion red bar slider thumb
+                    // Flat vertical red bar thumb
                     drawRoundRect(
                         color = GeoColors.Accent,
                         topLeft = Offset(rx, ry),
@@ -1725,14 +1866,18 @@ private data class BackCamMeta(
     val id: String,
     val minZoom: Float,
     val maxZoom: Float,
-    val horizontalFovDeg: Float?,
-    val minFocalMm: Float?,
+    val diagonalFovDeg: Float?,
+    val defaultFocalMm: Float?,
+    val allFocalsMm: List<Float>,
     val megapixels: Float,
     val isLogicalMulti: Boolean
 )
 
 @OptIn(ExperimentalCamera2Interop::class)
-private fun discoverBackCameraTopology(provider: ProcessCameraProvider): BackCameraTopology {
+private fun discoverBackCameraTopology(
+    context: Context,
+    provider: ProcessCameraProvider
+): BackCameraTopology {
     return runCatching {
         val backMetas = mutableListOf<BackCamMeta>()
         for (info in provider.availableCameraInfos) {
@@ -1752,11 +1897,17 @@ private fun discoverBackCameraTopology(provider: ProcessCameraProvider): BackCam
                 ?: c2.getCameraCharacteristic(CameraCharacteristics.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM)
                 ?: 1.0f
 
-            val focals = c2.getCameraCharacteristic(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)
-            val minFocal = focals?.filter { it > 0.3f }?.minOrNull()
+            val rawFocals = c2.getCameraCharacteristic(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)
+                ?.filter { it > 0.3f }
+                ?.distinct()
+                ?: emptyList()
+            // Use first reported focal as default (avoid picking ultra-wide minFocal on multi-focal logical camera!)
+            val defaultFocal = rawFocals.firstOrNull()
             val sensorSize = c2.getCameraCharacteristic(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)
-            val fovDeg = if (minFocal != null && sensorSize != null && sensorSize.width > 0f) {
-                (2.0 * atan((sensorSize.width / (2.0 * minFocal))) * (180.0 / PI)).toFloat()
+            // Rotation-invariant diagonal FOV eliminates width/height axis mismatch across sensors
+            val diagFovDeg = if (defaultFocal != null && sensorSize != null && sensorSize.width > 0f && sensorSize.height > 0f) {
+                val diagMm = hypot(sensorSize.width.toDouble(), sensorSize.height.toDouble())
+                (2.0 * atan(diagMm / (2.0 * defaultFocal.toDouble())) * (180.0 / PI)).toFloat()
             } else {
                 null
             }
@@ -1780,17 +1931,95 @@ private fun discoverBackCameraTopology(provider: ProcessCameraProvider): BackCam
                     id = c2.cameraId,
                     minZoom = minZ,
                     maxZoom = maxZ,
-                    horizontalFovDeg = fovDeg,
-                    minFocalMm = minFocal,
+                    diagonalFovDeg = diagFovDeg,
+                    defaultFocalMm = defaultFocal,
+                    allFocalsMm = rawFocals,
                     megapixels = mp,
                     isLogicalMulti = isLogical
                 )
             )
         }
 
+        // CameraManager probe for OEM-hidden ultra-wide IDs (physical sub-cameras or unexposed IDs)
+        val exposedIds = backMetas.map { it.id }.toSet()
+        var bestHiddenWideId: String? = null
+        var bestHiddenLogicalParent: String? = null
+        var bestHiddenWideRatio = 0.6f
+        var bestHiddenWideFov = 0f
+
+        runCatching {
+            val cm = context.getSystemService(Context.CAMERA_SERVICE) as? CameraManager
+            if (cm != null) {
+                val mainId = cm.cameraIdList.firstOrNull { id ->
+                    runCatching {
+                        cm.getCameraCharacteristics(id).get(CameraCharacteristics.LENS_FACING) ==
+                            CameraCharacteristics.LENS_FACING_BACK
+                    }.getOrDefault(false)
+                }
+                val mainChars = mainId?.let { runCatching { cm.getCameraCharacteristics(it) }.getOrNull() }
+                val mainFocal = mainChars?.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)
+                    ?.firstOrNull { it > 0.3f }
+                val mainSensor = mainChars?.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)
+                val mainDiagFov = if (mainFocal != null && mainSensor != null && mainSensor.width > 0f && mainSensor.height > 0f) {
+                    val d = hypot(mainSensor.width.toDouble(), mainSensor.height.toDouble())
+                    (2.0 * atan(d / (2.0 * mainFocal.toDouble())) * (180.0 / PI)).toFloat()
+                } else null
+
+                val physicalChildren = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && mainChars != null) {
+                    mainChars.physicalCameraIds
+                } else {
+                    emptySet()
+                }
+
+                val probeIds = linkedSetOf<String>()
+                probeIds.addAll(cm.cameraIdList)
+                probeIds.addAll(physicalChildren)
+                probeIds.addAll(listOf("2", "3", "4", "5", "6", "20", "21", "22", "23", "24"))
+
+                for (pid in probeIds) {
+                    if (pid in exposedIds) continue
+                    val ch = runCatching { cm.getCameraCharacteristics(pid) }.getOrNull() ?: continue
+                    if (ch.get(CameraCharacteristics.LENS_FACING) != CameraCharacteristics.LENS_FACING_BACK) continue
+                    val pFocal = ch.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)
+                        ?.firstOrNull { it > 0.3f } ?: continue
+                    val pArr = ch.get(CameraCharacteristics.SENSOR_INFO_PIXEL_ARRAY_SIZE)
+                    val pMp = if (pArr != null) (pArr.width.toLong() * pArr.height.toLong()) / 1_000_000f else 0f
+                    if (pMp < 4f) continue
+
+                    val pSensor = ch.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)
+                    val pDiagFov = if (pSensor != null && pSensor.width > 0f && pSensor.height > 0f) {
+                        val d = hypot(pSensor.width.toDouble(), pSensor.height.toDouble())
+                        (2.0 * atan(d / (2.0 * pFocal.toDouble())) * (180.0 / PI)).toFloat()
+                    } else null
+
+                    val isWider = when {
+                        mainDiagFov != null && pDiagFov != null -> pDiagFov > mainDiagFov + 6f
+                        mainFocal != null -> pFocal < mainFocal * 0.88f
+                        else -> false
+                    }
+                    if (!isWider) continue
+
+                    val scoreFov = pDiagFov ?: (1000f / pFocal)
+                    if (scoreFov > bestHiddenWideFov) {
+                        bestHiddenWideFov = scoreFov
+                        bestHiddenWideId = pid
+                        bestHiddenLogicalParent = if (pid in physicalChildren) mainId else null
+                        val rawRatio = if (mainDiagFov != null && pDiagFov != null) {
+                            (tan((mainDiagFov / 2.0) * (PI / 180.0)) / tan((pDiagFov / 2.0) * (PI / 180.0))).toFloat()
+                        } else if (mainFocal != null) {
+                            pFocal / mainFocal
+                        } else {
+                            0.6f
+                        }
+                        bestHiddenWideRatio = ((rawRatio.coerceIn(0.45f, 0.8f) * 10f).roundToInt() / 10f)
+                    }
+                }
+            }
+        }
+
         if (backMetas.isEmpty()) return@runCatching BackCameraTopology()
 
-        // Tier 1: Prefer any back camera (often a logical multi-camera) that natively supports < 1.0x zoom!
+        // Tier 1: Prefer any CameraX back camera that natively exposes < 1.0x zoom!
         val nativeWideCandidates = backMetas.filter { it.minZoom < 0.95f }
         if (nativeWideCandidates.isNotEmpty()) {
             val best = nativeWideCandidates.maxWithOrNull(
@@ -1803,50 +2032,104 @@ private fun discoverBackCameraTopology(provider: ProcessCameraProvider): BackCam
             return@runCatching BackCameraTopology(
                 primaryCameraId = best?.id,
                 fallbackWideCameraId = null,
+                fallbackWideFocalMm = null,
                 fallbackWideRatio = best?.minZoom ?: 0.6f,
-                detectedBackLensCount = backMetas.size
+                exposedBackLenses = listOf(ExposedBackLens(best?.id ?: "0", "主摄", 1.0f)),
+                diagnosticSummary = "多摄ID${best?.id}"
             )
         }
 
-        // Tier 2: No native <1x logical camera -> pick main back camera + separate widest-FOV ultra-wide back camera
-        val primary = backMetas.first()
+        // Tier 2: Pick primary back camera (prefer ID "0", else highest-MP non-macro) + separate wide camera
+        val primary = backMetas.firstOrNull { it.id == "0" }
+            ?: backMetas.maxByOrNull { it.megapixels }
+            ?: backMetas.first()
+
         val others = backMetas.filter { it.id != primary.id }
         val usableOthers = others.filter { it.megapixels >= 4.0f }.ifEmpty {
             others.filter { it.megapixels >= 1.5f || it.megapixels == 0f }
         }
 
-        val wideCandidate = if (primary.horizontalFovDeg != null) {
+        // Compare diagonal FOV first, then fallback to focal length so missing sensor physical size never breaks it
+        val wideByFov = if (primary.diagonalFovDeg != null) {
             usableOthers
-                .filter { it.horizontalFovDeg != null && it.horizontalFovDeg > primary.horizontalFovDeg + 10f }
-                .maxByOrNull { it.horizontalFovDeg!! }
-        } else if (primary.minFocalMm != null) {
+                .filter { it.diagonalFovDeg != null && it.diagonalFovDeg > primary.diagonalFovDeg + 5f }
+                .maxByOrNull { it.diagonalFovDeg!! }
+        } else {
+            null
+        }
+        val wideByFocal = if (wideByFov == null && primary.defaultFocalMm != null) {
             usableOthers
-                .filter { it.minFocalMm != null && it.minFocalMm < primary.minFocalMm * 0.85f }
-                .minByOrNull { it.minFocalMm!! }
+                .filter { it.defaultFocalMm != null && it.defaultFocalMm < primary.defaultFocalMm * 0.90f }
+                .minByOrNull { it.defaultFocalMm!! }
+        } else {
+            null
+        }
+        val wideCandidate = wideByFov ?: wideByFocal
+
+        // Tier 3: Check if primary logical camera exposes multiple distinct focal lengths (e.g. [1.8mm, 5.2mm])
+        val wideFocalFallback: Pair<Float, Float>? = if (wideCandidate == null && primary.allFocalsMm.size >= 2) {
+            val minF = primary.allFocalsMm.minOrNull()
+            val refF = primary.defaultFocalMm ?: primary.allFocalsMm.maxOrNull()
+            if (minF != null && refF != null && minF < refF * 0.85f) {
+                val r = ((minF / refF).coerceIn(0.45f, 0.8f) * 10f).roundToInt() / 10f
+                minF to r
+            } else {
+                null
+            }
         } else {
             null
         }
 
-        val estRatio = if (wideCandidate != null) {
-            val rawRatio = if (primary.horizontalFovDeg != null && wideCandidate.horizontalFovDeg != null) {
-                val mainHalfRad = (primary.horizontalFovDeg / 2.0) * (PI / 180.0)
-                val wideHalfRad = (wideCandidate.horizontalFovDeg / 2.0) * (PI / 180.0)
-                (tan(mainHalfRad) / tan(wideHalfRad)).toFloat()
-            } else if (primary.minFocalMm != null && wideCandidate.minFocalMm != null) {
-                wideCandidate.minFocalMm / primary.minFocalMm
-            } else {
-                0.6f
+        val hiddenWideId = if (wideCandidate == null) bestHiddenWideId else null
+
+        val estWideRatio = when {
+            wideCandidate != null -> {
+                val rawRatio = if (primary.diagonalFovDeg != null && wideCandidate.diagonalFovDeg != null) {
+                    val mainHalfRad = (primary.diagonalFovDeg / 2.0) * (PI / 180.0)
+                    val wideHalfRad = (wideCandidate.diagonalFovDeg / 2.0) * (PI / 180.0)
+                    (tan(mainHalfRad) / tan(wideHalfRad)).toFloat()
+                } else if (primary.defaultFocalMm != null && wideCandidate.defaultFocalMm != null) {
+                    wideCandidate.defaultFocalMm / primary.defaultFocalMm
+                } else {
+                    0.6f
+                }
+                ((rawRatio.coerceIn(0.45f, 0.8f) * 10f).roundToInt() / 10f)
             }
-            ((rawRatio.coerceIn(0.45f, 0.8f) * 10f).roundToInt() / 10f)
-        } else {
-            0.6f
+            hiddenWideId != null -> bestHiddenWideRatio
+            wideFocalFallback != null -> wideFocalFallback.second
+            else -> 0.6f
+        }
+
+        val exposedList = buildList {
+            if (wideCandidate != null) {
+                add(ExposedBackLens(wideCandidate.id, String.format(Locale.US, "%.1f×广角", estWideRatio), estWideRatio))
+            }
+            add(ExposedBackLens(primary.id, "1×主摄", 1.0f))
+            usableOthers
+                .filter { it.id != wideCandidate?.id }
+                .take(2)
+                .forEach { extra ->
+                    add(ExposedBackLens(extra.id, "镜头${extra.id}", 1.0f))
+                }
+        }
+
+        val diag = when {
+            wideCandidate != null -> "双摄[ID${primary.id}+广角ID${wideCandidate.id}]"
+            hiddenWideId != null -> "C2直连广角ID$hiddenWideId"
+            wideFocalFallback != null -> "多焦段ID${primary.id}"
+            backMetas.size == 1 -> "系统仅开放单摄ID${primary.id}"
+            else -> "开放后摄:${backMetas.joinToString(",") { it.id }}"
         }
 
         BackCameraTopology(
             primaryCameraId = primary.id,
             fallbackWideCameraId = wideCandidate?.id,
-            fallbackWideRatio = estRatio,
-            detectedBackLensCount = backMetas.size
+            hiddenCamera2WideId = hiddenWideId,
+            hiddenWideLogicalParentId = if (hiddenWideId != null) bestHiddenLogicalParent else null,
+            fallbackWideFocalMm = wideFocalFallback?.first,
+            fallbackWideRatio = estWideRatio,
+            exposedBackLenses = exposedList,
+            diagnosticSummary = diag
         )
     }.getOrDefault(BackCameraTopology())
 }
@@ -1867,6 +2150,8 @@ private fun CameraPreviewSurface(
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val useFallbackWide = zoomUi.usingFallbackWide && lensFacing == CameraSelector.LENS_FACING_BACK
+    val useWideFocal = zoomUi.usingWideFocalOverride && lensFacing == CameraSelector.LENS_FACING_BACK
+    val manualBackId = if (lensFacing == CameraSelector.LENS_FACING_BACK) zoomUi.manualBackCameraId else null
 
     val previewView = remember {
         PreviewView(context).apply {
@@ -1877,13 +2162,13 @@ private fun CameraPreviewSurface(
 
     // Observe hardware zoom state and sync to ZoomUiState
     val currentCamera = boundCameraRef.value
-    DisposableEffect(currentCamera, lifecycleOwner, useFallbackWide) {
+    DisposableEffect(currentCamera, lifecycleOwner, useFallbackWide, useWideFocal) {
         val cam = currentCamera
         if (cam == null) {
             onDispose {}
         } else {
             val observer = Observer<ZoomState> { zs ->
-                if (useFallbackWide) {
+                if (useFallbackWide || useWideFocal) {
                     zoomUi.effectiveZoom = (zoomUi.fallbackWideRatio * zs.zoomRatio)
                         .coerceIn(zoomUi.fallbackWideRatio, 0.99f)
                 } else {
@@ -1914,12 +2199,13 @@ private fun CameraPreviewSurface(
                     val zs = cam.cameraInfo.zoomState.value ?: return false
                     onUserInteraction()
 
-                    if (zoomUi.usingFallbackWide) {
+                    if (zoomUi.usingFallbackWide || zoomUi.usingWideFocalOverride) {
                         val nextWideHw = zs.zoomRatio * detector.scaleFactor
                         val nextEffective = zoomUi.fallbackWideRatio * nextWideHw
                         if (nextEffective >= 0.98f) {
                             zoomUi.pendingTargetZoomAfterBind = 1.0f
                             zoomUi.usingFallbackWide = false
+                            zoomUi.usingWideFocalOverride = false
                             return true
                         }
                         val clampedHw = nextWideHw.coerceIn(
@@ -1931,14 +2217,18 @@ private fun CameraPreviewSurface(
                     }
 
                     val nextZoom = zs.zoomRatio * detector.scaleFactor
-                    if (nextZoom < zs.minZoomRatio &&
-                        zs.minZoomRatio >= 0.95f &&
-                        zoomUi.fallbackWideCameraId != null
-                    ) {
+                    if (nextZoom < zs.minZoomRatio && zoomUi.supportsFallbackWide) {
                         pinchOutAccum *= detector.scaleFactor
                         if (pinchOutAccum < 0.88f) {
                             zoomUi.pendingTargetZoomAfterBind = 1.0f
-                            zoomUi.usingFallbackWide = true
+                            if (zoomUi.fallbackWideCameraId != null) {
+                                zoomUi.usingFallbackWide = true
+                            } else if (zoomUi.hiddenCamera2WideId != null && !zoomUi.hiddenWideBlocked) {
+                                zoomUi.effectiveZoom = zoomUi.fallbackWideRatio
+                                zoomUi.usingCamera2Wide = true
+                            } else if (zoomUi.fallbackWideFocalMm != null) {
+                                zoomUi.usingWideFocalOverride = true
+                            }
                             pinchOutAccum = 1.0f
                         }
                         return true
@@ -1970,22 +2260,27 @@ private fun CameraPreviewSurface(
         onDispose { previewView.setOnTouchListener(null) }
     }
 
-    LaunchedEffect(lensFacing, useFallbackWide) {
+    LaunchedEffect(lensFacing, useFallbackWide, useWideFocal, manualBackId) {
         val future = ProcessCameraProvider.getInstance(context)
         future.addListener({
             try {
                 val provider = future.get()
 
-                // Discover full back camera topology (native <1x multi-cam OR independent ultra-wide lens)
+                // Discover full back camera topology (native <1x multi-cam, separate wide ID, or multi-focal)
                 if (lensFacing == CameraSelector.LENS_FACING_BACK && zoomUi.primaryBackCameraId == null) {
-                    val topo = discoverBackCameraTopology(provider)
+                    val topo = discoverBackCameraTopology(context, provider)
                     zoomUi.primaryBackCameraId = topo.primaryCameraId
                     zoomUi.fallbackWideCameraId = topo.fallbackWideCameraId
+                    zoomUi.hiddenCamera2WideId = topo.hiddenCamera2WideId
+                    zoomUi.hiddenWideLogicalParentId = topo.hiddenWideLogicalParentId
+                    zoomUi.fallbackWideFocalMm = topo.fallbackWideFocalMm
                     zoomUi.fallbackWideRatio = topo.fallbackWideRatio
-                    zoomUi.detectedBackLensCount = topo.detectedBackLensCount
+                    zoomUi.exposedBackLenses = topo.exposedBackLenses
+                    zoomUi.lensDiagnostic = topo.diagnosticSummary
                 }
 
                 val explicitCameraId = when {
+                    manualBackId != null -> manualBackId
                     useFallbackWide -> zoomUi.fallbackWideCameraId
                     lensFacing == CameraSelector.LENS_FACING_BACK -> zoomUi.primaryBackCameraId
                     else -> null
@@ -2036,7 +2331,6 @@ private fun CameraPreviewSurface(
                 val previewBuilder = Preview.Builder()
                     .setResolutionSelector(previewSelector)
 
-                // Low-power preview hints ONLY (do NOT set EDGE_MODE_FAST/NOISE_REDUCTION_FAST which degrade captures!)
                 runCatching {
                     val pExt = Camera2Interop.Extender(previewBuilder)
                     selectBalancedPreviewFpsRange(targetInfo)?.let { fps ->
@@ -2046,6 +2340,11 @@ private fun CameraPreviewSurface(
                         CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,
                         CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF
                     )
+                    if (useWideFocal) {
+                        zoomUi.fallbackWideFocalMm?.let { focalMm ->
+                            pExt.setCaptureRequestOption(CaptureRequest.LENS_FOCAL_LENGTH, focalMm)
+                        }
+                    }
                 }
 
                 val preview = previewBuilder.build()
@@ -2084,6 +2383,11 @@ private fun CameraPreviewSurface(
                             CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON
                         )
                     }
+                    if (useWideFocal) {
+                        zoomUi.fallbackWideFocalMm?.let { focalMm ->
+                            cExt.setCaptureRequestOption(CaptureRequest.LENS_FOCAL_LENGTH, focalMm)
+                        }
+                    }
                 }
 
                 val capture = captureBuilder.build()
@@ -2091,7 +2395,7 @@ private fun CameraPreviewSurface(
                 provider.unbindAll()
                 val camera = provider.bindToLifecycle(lifecycleOwner, selector, preview, capture)
 
-                if (lensFacing == CameraSelector.LENS_FACING_BACK && !useFallbackWide) {
+                if (lensFacing == CameraSelector.LENS_FACING_BACK && !useFallbackWide && !useWideFocal) {
                     val zs = camera.cameraInfo.zoomState.value
                     if (zs != null) {
                         zoomUi.mainMinZoom = zs.minZoomRatio
@@ -2127,3 +2431,88 @@ private fun CameraPreviewSurface(
 
     AndroidView(factory = { previewView }, modifier = Modifier.fillMaxSize())
 }
+
+@SuppressLint("ClickableViewAccessibility")
+@Composable
+private fun UltraWideCamera2Surface(
+    wideCameraId: String,
+    logicalParentId: String?,
+    zoomUi: ZoomUiState,
+    hostRef: MutableState<UltraWideCamera2Host?>,
+    onFocusTap: (Offset) -> Unit,
+    onUserInteraction: () -> Unit,
+    onBlocked: (String) -> Unit
+) {
+    val context = LocalContext.current
+    val textureView = remember { TextureView(context) }
+
+    DisposableEffect(wideCameraId, logicalParentId) {
+        val host = UltraWideCamera2Host(
+            context = context,
+            directWideId = wideCameraId,
+            logicalParentId = logicalParentId,
+            onReady = {
+                val initialHw = zoomUi.pendingTargetZoomAfterBind.coerceAtLeast(1.0f)
+                hostRef.value?.setHwZoomRatio(initialHw)
+                zoomUi.pendingTargetZoomAfterBind = 1.0f
+            },
+            onError = { reason ->
+                onBlocked(reason)
+            }
+        )
+        hostRef.value = host
+        host.attachTextureView(textureView)
+        onDispose {
+            if (hostRef.value === host) hostRef.value = null
+            host.close()
+        }
+    }
+
+    DisposableEffect(textureView) {
+        val scaleDetector = ScaleGestureDetector(
+            context,
+            object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+                override fun onScale(detector: ScaleGestureDetector): Boolean {
+                    val host = hostRef.value ?: return false
+                    onUserInteraction()
+                    val nextHw = host.getCurrentHwZoom() * detector.scaleFactor
+                    val nextEffective = zoomUi.fallbackWideRatio * nextHw
+                    if (nextEffective >= 0.98f) {
+                        zoomUi.pendingTargetZoomAfterBind = 1.0f
+                        zoomUi.effectiveZoom = 1.0f
+                        zoomUi.usingCamera2Wide = false
+                        return true
+                    }
+                    val maxWideHw = minOf(host.getMaxHwZoom(), 0.99f / zoomUi.fallbackWideRatio)
+                    val clampedHw = nextHw.coerceIn(1.0f, maxWideHw.coerceAtLeast(1.0f))
+                    host.setHwZoomRatio(clampedHw)
+                    zoomUi.effectiveZoom = (zoomUi.fallbackWideRatio * clampedHw)
+                        .coerceIn(zoomUi.fallbackWideRatio, 0.99f)
+                    return true
+                }
+            }
+        )
+        val tapDetector = GestureDetector(
+            context,
+            object : GestureDetector.SimpleOnGestureListener() {
+                override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
+                    val w = textureView.width.coerceAtLeast(1)
+                    val h = textureView.height.coerceAtLeast(1)
+                    hostRef.value?.triggerFocus(e.x / w, e.y / h)
+                    onFocusTap(Offset(e.x, e.y))
+                    onUserInteraction()
+                    return true
+                }
+            }
+        )
+        textureView.setOnTouchListener { _, event ->
+            scaleDetector.onTouchEvent(event)
+            if (!scaleDetector.isInProgress) tapDetector.onTouchEvent(event)
+            true
+        }
+        onDispose { textureView.setOnTouchListener(null) }
+    }
+
+    AndroidView(factory = { textureView }, modifier = Modifier.fillMaxSize())
+}
+
